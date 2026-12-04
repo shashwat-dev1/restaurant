@@ -1,0 +1,7 @@
+{
+  "name": "tasty-terrace",
+  "private": true,
+  "type": "module",
+  "scripts": {"start":"node dev.js","test":"node --test"},
+  "dependencies": {"firebase-admin":"^13","express":"^5"}
+}

@@ -1,0 +1,7 @@
+import express from 'express'
+import handler from './api/index.js'
+const app = express()
+app.use(express.json({ limit:'16kb' }))
+app.all('/api', handler)
+app.use(express.static('public'))
+app.listen(process.env.PORT || 3000)
