@@ -8,6 +8,7 @@ import { overview, customerDirectory, customerProfile } from '../reporting.js'
 import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
 import { recentAudit, restaurantDetails, saveRestaurant, saveStaff, staffDirectory } from '../administration.js'
 import { preparePayment, samePayment } from '../billing.js'
+import { transferTable } from '../table-transfer.js'
 
 function database() {
   if (!getApps().length) {
@@ -502,6 +503,7 @@ export default async function handler(req, res) {
         break
       }
       case 'changeTable': result = await changeTable(db, body, await staffFor(db, req, [...operationalRoles,'waiter']), req); break
+      case 'transferTable': result = await transferTable(db,body,await staffFor(db,req,operationalRoles)); break
       case 'saveCatalog': result = await saveCatalog(db, body, await staffFor(db, req, operationalRoles)); break
       case 'requestService': result = await requestService(db, req, body); break
       case 'acknowledgeService': result = await acknowledgeService(db, body, await staffFor(db, req, [...operationalRoles,'waiter'])); break
@@ -567,7 +569,7 @@ export default async function handler(req, res) {
           return order
         }), catalog:catalog ? rows(catalog) : [], inventory:inventory ? rows(inventory) : [], movements:movements ? rows(movements) : [], tables:tables ? rows(tables).map(({id,name,active,sessionUntil,sessionId}) => {
           const openOrders = sessionId && floorOrders ? rows(floorOrders).filter(order => order.sessionId === sessionId) : []
-          return {id,name,active,sessionUntil,orders:openOrders.map(({id,status,items,total,createdAt,requests}) => ({id,status,items,total,createdAt,requests}))}
+          return {id,name,active,sessionUntil,...(manage ? {sessionId} : {}),orders:openOrders.map(({id,status,items,total,createdAt,requests}) => ({id,status,items,total,createdAt,requests}))}
         }) : [] }
         break
       }

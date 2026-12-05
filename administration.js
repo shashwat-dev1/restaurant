@@ -55,7 +55,7 @@ export async function saveRestaurant(db,body,actor) {
 export async function recentAudit(db) {
   const snapshot = await db.collection('auditLogs').orderBy('at','desc').limit(75).get()
   return snapshot.docs.map(doc => {
-    const {action,by,at,orderId,table,username,item} = doc.data()
-    return { action,by,at,reference:orderId ?? table ?? username ?? item ?? '' }
+    const {action,by,at,orderId,table,username,item,from,to} = doc.data()
+    return { action,by,at,reference:orderId ?? table ?? username ?? item ?? (from && to ? 'Table ' + from + ' to Table ' + to : '') }
   })
 }

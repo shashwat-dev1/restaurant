@@ -63,7 +63,9 @@ The generated Table 14 QR is in DEMO_OUTPUT_DIR, defaulting to demo-output in th
 
 ## Verification and limitations
 
-Run `npm.cmd test`, `node --check` on JavaScript, and the browser checklist in `scripts/erp-browser-check.py` against a disposable emulator. Optional tax integration, split or combined bills, refunds, table transfers, secure returning-guest verification, full campaign targeting, advanced data exports and remaining culinary photography require further work. Staff screens poll the centralized database.
+Run `npm.cmd test`, `node --check` on JavaScript, and the browser checklist in `scripts/erp-browser-check.py` against a disposable emulator. Tax integration, combined bills, refunds, secure returning-guest verification, full campaign targeting, advanced data exports and remaining culinary photography require further work. Staff screens poll the centralized database.
+
+Owners and managers can transfer an open session from the table floor to an empty table with a valid QR code. The transfer moves unsettled orders in one transaction and records an audit event. Settled tickets retain their original table. Guests can continue tracking existing orders and should scan the new table's QR before placing another one. Cashiers can split a single ticket across cash, UPI and card.
 
 The browser suite passed in five independent role sessions. It covers a two-dish Table 14 checkout, preparation and recipe deduction, tracking, games, waiter service, bill request, test payment recording, feedback, CRM and coupon redemption on a customized follow-up order. It checks eight viewport widths from 360 to 1920 px. Separate API tests checked staff account activation and revocation, settings permissions, stock recount conflicts, and duplicate wastage submissions.
 

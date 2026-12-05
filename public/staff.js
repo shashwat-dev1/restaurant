@@ -200,6 +200,37 @@ async function tableAction(id, operation) {
   } catch (error) { get('staffMessage').textContent = error.message }
 }
 
+let pendingTransfer
+function tableTransferForm(table,tables,dialog) {
+  const destinations = tables.filter(target => target.id !== table.id && target.active && !(target.sessionUntil > Date.now()) && !target.orders?.length)
+  if (!destinations.length) return el('p','No available tables to transfer this session to.')
+  const form = el('form','')
+  const label = el('label','Transfer this dining session to')
+  const select = document.createElement('select')
+  select.required = true
+  select.append(new Option('Choose an available table',''),...destinations.map(target => new Option(target.name,target.id)))
+  label.append(select)
+  const submit = el('button','Transfer session')
+  const message = el('p','')
+  message.setAttribute('role','status')
+  form.append(label,el('p','Guests should scan the destination table’s QR to add another order.'),submit,message)
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const params = {from:table.id,to:select.value,sessionId:table.sessionId}
+    const signature = JSON.stringify(params)
+    if (pendingTransfer?.signature !== signature) pendingTransfer = {signature,id:crypto.randomUUID()}
+    submit.disabled = true
+    try {
+      const result = await api('transferTable',{...params,request:pendingTransfer.id})
+      pendingTransfer = null
+      dialog.close()
+      await refreshStaff()
+      get('staffMessage').textContent = 'Moved session to ' + result.table + '.'
+    } catch (error) { message.textContent = error.message }
+    finally { submit.disabled = false }
+  }
+  return form
+}
 function renderTables(tables) {
   get('tables').replaceChildren(...tables.sort((a,b) => Number(a.id) - Number(b.id)).map(table => {
     const active = table.sessionUntil > Date.now()
@@ -226,6 +257,7 @@ function renderTables(tables) {
       if (portal === 'admin') {
         content.append(action('Regenerate QR','rotate','Replace the printed QR for this table?'))
         if (table.active) content.append(action('Deactivate','deactivate','Deactivate this table?'))
+        if (active && table.sessionId) content.append(tableTransferForm(table,tables,dialog))
       }
       dialog.showModal()
     })
@@ -259,7 +291,8 @@ get('refresh').onclick = refreshStaff
 if (!atLogin) {
   refreshStaff()
   setInterval(() => {
-    if (!document.hidden && !get('ordersPanel').hidden && !document.activeElement?.matches('input,textarea,select')) refreshStaff()
+    if (!document.hidden && (!get('ordersPanel').hidden || !get('tablesPanel').hidden) &&
+        !document.querySelector('dialog[open]') && !document.activeElement?.matches('input,textarea,select')) refreshStaff()
   },5000)
 }
 
