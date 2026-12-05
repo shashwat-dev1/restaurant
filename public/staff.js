@@ -254,6 +254,19 @@ function renderTables(tables) {
         await tableAction(table.id,operation)
       })
       if (table.active) content.append(action(active ? 'Close session' : 'Open session',active ? 'close' : 'open'))
+      if (active) content.append(button('Show guest code',async () => {
+        let text = content.querySelector('[data-guest-code]')
+        if (!text) {
+          text = el('p','')
+          text.dataset.guestCode = ''
+          text.setAttribute('role','status')
+          content.append(text)
+        }
+        try {
+          const {code} = await api('staffTableCode',null,'&table=' + encodeURIComponent(table.id))
+          text.textContent = 'Guest code · ' + code
+        } catch (error) { text.textContent = error.message }
+      }))
       if (portal === 'admin') {
         content.append(action('Regenerate QR','rotate','Replace the printed QR for this table?'))
         if (table.active) content.append(action('Deactivate','deactivate','Deactivate this table?'))

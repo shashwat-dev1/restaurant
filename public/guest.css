@@ -101,3 +101,10 @@
 }
 
 .guest img{object-view-box:var(--photo-crop,none)}
+#chooseTable{width:100%;margin-top:10px;color:var(--forest);font-weight:700}
+#tableScanner{width:min(440px,calc(100% - 24px));max-height:90dvh;overflow:auto;color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px}
+#tableScanner::backdrop{background:#172b238c}
+#tableScanner>*+*{margin-top:12px}
+#tableScanner video{display:block;width:100%;max-height:42dvh;border-radius:8px;background:#111}
+#tableScanner summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--forest)}
+#tableScanner form{margin-top:4px}

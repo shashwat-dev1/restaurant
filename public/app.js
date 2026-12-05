@@ -1,4 +1,5 @@
 import photos from './guest-photos.js'
+import { initTableScanner } from './table-scanner.js'
 
 const get = id => document.getElementById(id)
 const el = (tag, value) => Object.assign(document.createElement(tag), { textContent:value })
@@ -9,12 +10,12 @@ if (query.has('table')) {
   sessionStorage.setItem('dining',JSON.stringify({table:query.get('table'),token:query.get('token') ?? ''}))
   history.replaceState(null,'','/menu')
 }
-const dining = JSON.parse(sessionStorage.getItem('dining') ?? '{}')
-const table = dining.table ?? ''
+let dining = JSON.parse(sessionStorage.getItem('dining') ?? '{}')
+let table = dining.table ?? ''
 let diningSession
-const cartKey = 'cart:' + table
+let cartKey = 'cart:' + table
 const cart = new Map(JSON.parse(sessionStorage.getItem(cartKey) ?? '[]'))
-const choicesKey = 'choices:' + table
+let choicesKey = 'choices:' + table
 const choices = new Map(JSON.parse(sessionStorage.getItem(choicesKey) ?? '[]'))
 let checkoutOpen = false
 let selectedDish
@@ -50,6 +51,26 @@ function button(label, handler) {
 }
 const tableReady = () => !!table && diningSession !== undefined
 get('tableGate').textContent = table ? 'Checking your table…' : 'Scan the QR code on your table to order.'
+initTableScanner(api, state => {
+  const browsingCart = !table
+  const changingSession = state.table !== table || state.session !== diningSession
+  dining = {table:state.table,token:state.token}
+  table = state.table
+  diningSession = state.session
+  cartKey = 'cart:' + table
+  choicesKey = 'choices:' + table
+  request = changingSession ? null : request
+  if (changingSession) sessionStorage.removeItem('checkout:' + table)
+  sessionStorage.setItem('dining',JSON.stringify(dining))
+  sessionStorage.setItem('session:' + table,state.session ?? 'legacy')
+  showTable(state)
+  renderCart()
+  if (browsingCart) {
+    sessionStorage.removeItem('cart:')
+    sessionStorage.removeItem('choices:')
+  }
+  get('continueCheckout').focus()
+})
 const photoFor = dish => dish.image || (photos[dish.id] ? '/terrace-food-hero.png' : '')
 function applyPhoto(image,dish) {
   image.alt = dish.name
@@ -242,6 +263,7 @@ function renderCart() {
   get('continueCheckout').hidden = !count || checkoutOpen
   get('continueCheckout').disabled = !tableReady()
   get('tableGate').hidden = tableReady() || !count
+  get('chooseTable').hidden = tableReady() || !count
   get('cartSummary').hidden = checkoutOpen && count > 0
   get('checkoutPanel').hidden = !count || !checkoutOpen
   get('checkout').hidden = !count || !checkoutOpen
@@ -281,6 +303,13 @@ async function loadMenu() {
     get('menuMessage').textContent = menu.length ? '' : 'The menu is being prepared.'
   } catch (error) { get('menuMessage').textContent = error.message }
 }
+function showTable(state) {
+  get('tableWelcome').textContent = 'Dine in · ' + state.name
+  get('cartTable').textContent = state.name
+  get('cartTable').hidden = false
+  get('checkoutTable').textContent = 'Ordering for ' + state.name
+  get('checkoutMessage').textContent = ''
+}
 async function validateTable() {
   if (!table) return
   try {
@@ -297,10 +326,7 @@ async function validateTable() {
     }
     sessionStorage.setItem(sessionKey,state.session ?? 'legacy')
     diningSession = state.session
-    get('tableWelcome').textContent = 'Dine in · ' + state.name
-    get('cartTable').textContent = state.name
-    get('cartTable').hidden = false
-    get('checkoutTable').textContent = 'Ordering for ' + state.name
+    showTable(state)
     if (menu.length) renderCart()
     if (state.session) {
       const guest = JSON.parse(sessionStorage.getItem('guest:' + state.session) ?? 'null')

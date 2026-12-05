@@ -30,9 +30,38 @@ function profileId(phone) {
 function checkTable(doc, token) {
   const table = doc.data()
   if (!table?.active) fail('This table is unavailable.', 409)
-  if (table.tokenHash && (!token || !equal(table.tokenHash, hash(token)))) fail('This table QR code is invalid.', 403)
+  if (table.tokenHash && (!token || (!equal(table.tokenHash, hash(token)) &&
+      !(table.sessionId && token.startsWith('manual-') && equal(token,manualCredential(doc.id,table.sessionId)))))) fail('The table confirmation is invalid. Scan its QR or ask staff for the current code.',403)
   if (table.tokenHash && (!table.sessionId || table.sessionUntil <= Date.now())) fail('Ask your waiter to open this table.', 409)
   return table
+}
+
+function tableHmac(purpose,id,session) {
+  const secret = process.env.PROFILE_SECRET
+  if (!secret || secret.length < 32) fail('Manual table entry is unavailable.',503)
+  return createHmac('sha256',secret).update(JSON.stringify([purpose,id,session])).digest('hex')
+}
+const manualCredential = (id,session) => 'manual-' + tableHmac('table-credential',id,session)
+const tableCode = (id,session) => String(parseInt(tableHmac('table-code',id,session).slice(0,12),16) % 1000000).padStart(6,'0')
+
+async function confirmTableNumber(db,req,body) {
+  if (typeof body.table !== 'string' || !/^[1-9]\d{0,3}$/.test(body.table) ||
+      typeof body.code !== 'string' || !/^\d{6}$/.test(body.code)) fail('Enter a table number and the six-digit code from staff.')
+  const window = Math.floor(Date.now() / 300000)
+  const ip = req.headers['x-real-ip'] ?? req.socket?.remoteAddress ?? 'unknown'
+  const limits = [db.doc('tableEntryLimits/' + hash('ip:' + ip + ':' + window)), db.doc('tableEntryLimits/' + hash('table:' + body.table + ':' + window))]
+  const tableRef = db.collection('tables').doc(body.table)
+  const result = await db.runTransaction(async tx => {
+    const [perIp,perTable,doc] = await tx.getAll(...limits,tableRef)
+    if ((perIp.get('count') ?? 0) >= 12 || (perTable.get('count') ?? 0) >= 30) fail('Too many attempts. Scan the QR code or try again in a few minutes.',429)
+    for (const limit of [perIp,perTable]) tx.set(limit.ref,{count:(limit.get('count') ?? 0) + 1,expiresAt:new Date((window + 2) * 300000)})
+    const table = doc.data()
+    if (!table?.active || !table.tokenHash || !table.sessionId || table.sessionUntil <= Date.now() ||
+        !equal(tableCode(doc.id,table.sessionId),body.code)) return null
+    return {table:doc.id,token:manualCredential(doc.id,table.sessionId),session:table.sessionId,name:table.name}
+  })
+  if (!result) fail('That table number or code didn’t match an open table.',403)
+  return result
 }
 
 function orderAccess(id, fingerprint) {
@@ -461,7 +490,7 @@ export default async function handler(req, res) {
   try {
     const query = new URL(req.url, 'http://localhost').searchParams
     const action = query.get('action')
-    const method = ['menu','track','staff','table','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
+    const method = ['menu','track','staff','table','staffTableCode','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
     if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
     if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
@@ -503,6 +532,16 @@ export default async function handler(req, res) {
         break
       }
       case 'changeTable': result = await changeTable(db, body, await staffFor(db, req, [...operationalRoles,'waiter']), req); break
+      case 'confirmTableNumber': result = await confirmTableNumber(db,req,body); break
+      case 'staffTableCode': {
+        await staffFor(db,req,[...operationalRoles,'waiter'])
+        const id = query.get('table')
+        if (!validKey(id)) fail('Select an open table.')
+        const table = (await db.collection('tables').doc(id).get()).data()
+        if (!table?.active || !table.tokenHash || !table.sessionId || table.sessionUntil <= Date.now()) fail('Open the table before sharing its code.',409)
+        result = {code:tableCode(id,table.sessionId)}
+        break
+      }
       case 'transferTable': result = await transferTable(db,body,await staffFor(db,req,operationalRoles)); break
       case 'saveCatalog': result = await saveCatalog(db, body, await staffFor(db, req, operationalRoles)); break
       case 'requestService': result = await requestService(db, req, body); break
