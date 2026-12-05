@@ -1,46 +1,103 @@
-.guest{background:#f8f4eb;color:#24322b}
-.guest header{background:#fefbf4}
-.guest main{max-width:1040px;padding-bottom:88px}
-.guest main a:not(.primary){color:#24513b;text-underline-offset:.2em}
-.guest .hero{background-image:url('/terrace-food-hero.png');background-position:center;border-radius:12px}
-.guest #menu h1,.guest #cart h1,.guest #track h1,.guest #games h1{font-size:clamp(2.2rem,5vw,3.5rem);line-height:1}
-.guest #tableWelcome{letter-spacing:.045em;margin:0 0 13px}
-.guest .menu-toolbar{display:grid;gap:14px;border-bottom:1px solid #ded9cd;padding:0 0 12px}
+@import url('https://fonts.googleapis.com/css2?family=EB+Garamond:wght@500;600;700&family=Lato:wght@400;700;900&display=swap');
+
+.guest{--forest:#183d32;--ivory:#faf8f3;--ink:#202522;--line:#e5e7e2;--accent:#974724;background:var(--ivory);color:var(--ink);font-family:Lato,"DM Sans",sans-serif;min-height:100vh}
+.guest h1,.guest h2,.guest h3,.guest .brand{font-family:"EB Garamond",Georgia,serif;color:var(--forest);font-weight:600}
+.guest header{background:var(--ivory);padding:12px max(4vw,16px);border-color:var(--line)}
+.guest header .brand{font-size:clamp(1.38rem,3vw,2rem);line-height:1;text-decoration:none}
+.guest header nav{gap:2px}
+.guest header nav a{padding:8px 10px;color:var(--forest);font-weight:700}
+#count:not(:empty){margin-left:5px;background:#e4ede7;padding:2px 6px;border-radius:99px;font-size:.75rem}
+.guest main{max-width:1120px;margin:0 auto;padding:22px max(4vw,16px) 92px}
+.guest main a:not(.primary){color:var(--forest);text-underline-offset:.2em}
+.guest h1{font-size:clamp(2.2rem,5vw,3.5rem);line-height:1;margin:0}
+.guest h2{font-size:clamp(1.55rem,3vw,2.2rem);line-height:1.1;margin:0}
+.guest .primary{background:var(--forest);color:#fff;border-color:var(--forest);border-radius:8px;font-weight:700}
+.guest button:focus-visible,.guest a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.guest .hero{display:flex;align-items:center;min-height:clamp(340px,49vw,540px);padding:clamp(22px,6vw,72px);background:#233c2c url('/terrace-food-hero.png') center/cover no-repeat;border-radius:14px;color:white}
+.guest .hero h1{color:white;font-size:clamp(2.7rem,7vw,5.2rem);line-height:.94;max-width:12ch}
+.guest .hero p{margin:18px 0;font-size:1.1rem}
+.guest .hero .primary{color:var(--forest);background:var(--ivory);border-color:var(--ivory)}
+.home-section{margin:35px 0}
+.section-heading{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}
+.featured-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.featured-grid a{background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden;text-decoration:none;padding-bottom:14px}
+.featured-grid h3,.featured-grid p,.featured-grid strong{margin:8px 14px;display:block}
+.featured-grid h3{font-size:1.3rem;line-height:1.05}
+.featured-grid p{font-size:.92rem;color:#4c5751}
+.featured-grid img{display:block;width:100%;height:clamp(108px,19vw,220px);object-fit:cover;background:#e9e8df}
+#homeCategoryList{display:flex;flex-wrap:wrap;gap:8px}
+#homeCategoryList a{border:1px solid var(--line);border-radius:999px;padding:9px 13px;text-decoration:none;background:white}
+.home-footer{background:#edf1e9;padding:20px;border-radius:10px;color:var(--forest);display:grid;gap:8px}
+.home-footer strong{font-family:"EB Garamond",Georgia,serif;font-size:1.5rem}
+.menu-intro:has(p:empty){display:none}
+#tableWelcome,.table-pill{display:inline-block;margin:0 0 12px;padding:6px 11px;border-radius:999px;background:#e9efe9;color:var(--forest);font-size:.86rem;font-weight:700}
+.guest .menu-toolbar{position:sticky;top:67px;background:var(--ivory);padding:8px 0 9px;z-index:1;border-bottom:1px solid var(--line)}
 .menu-toolbar>div{display:flex;align-items:end;justify-content:space-between;gap:18px}
-.menu-toolbar #search{min-width:0;width:100%;margin:0}
-#categoryNav{display:flex;flex-wrap:nowrap;overflow:auto;padding:0 0 5px;gap:8px;scrollbar-width:thin}
-.guest .menu-toolbar{position:sticky;top:72px;background:#f8f4eb;z-index:1}
-#categoryNav button{flex:none;border-radius:6px;background:#fffdf8;color:#234835}
-#categoryNav button[aria-pressed=true]{background:#234835;color:white;border-color:#234835}
+.menu-toolbar label{flex:0 1 410px;font-size:.85rem;font-weight:700}
+.menu-toolbar #search{width:100%;margin:0;background:white;border-color:var(--line)}
+#categoryNav{display:flex;flex-wrap:nowrap;overflow:auto;gap:7px;margin-top:12px;padding-bottom:4px;scrollbar-width:thin}
+#categoryNav button{flex:none;border-radius:999px;background:white;color:var(--forest);border-color:var(--line);font-size:.9rem;padding:6px 13px;min-height:36px}
+#categoryNav button[aria-pressed=true]{background:var(--forest);color:white;border-color:var(--forest)}
 .category-select{display:none}
-#menuCount{font-size:.9rem;color:#506055;margin:14px 0 4px}
-.menu-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px}
-.menu-section-title{grid-column:1/-1;font-size:1.65rem;margin:18px 0 2px;color:#244c36}
-.menu-list .card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px;padding:16px 0;border:0;border-bottom:1px solid #ded9cd;background:transparent;border-radius:0}
-.menu-list .card:has(img){grid-template-columns:96px minmax(0,1fr) auto}
-.menu-list .card img{height:84px;aspect-ratio:4/3;border-radius:7px}
-.menu-list .card h2{font-family:"DM Sans",sans-serif;font-weight:700;font-size:1.05rem;margin-bottom:5px}
-.dish-copy p{margin:4px 0;color:#4e5c52;font-size:.91rem}
+#menuCount{font-size:.86rem;color:#525d56;margin:10px 0}
+.menu-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
+.menu-section-title{grid-column:1/-1;margin:14px 0 0!important}
+.menu-list .card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;padding:13px;background:white;border:1px solid var(--line);border-radius:10px}
+.menu-list .card:has(img:not([hidden])){grid-template-columns:minmax(0,1fr) 85px;position:relative}
+.menu-list .card img{grid-column:2;grid-row:1;align-self:start;width:100%;height:74px;object-fit:cover;border-radius:7px;margin:0}
+.menu-list .card .dish-copy{grid-column:1;grid-row:1}
+.menu-list .card:has(img:not([hidden])) .row{grid-column:1/-1;display:flex;justify-content:space-between}
+.dish-name{font-family:"EB Garamond",Georgia,serif;background:transparent;border:0;min-height:0;padding:0;text-align:left;font-size:1.25rem;line-height:1.03;font-weight:700;color:var(--forest)}
+.dish-copy p{margin:5px 0;color:#4c5751;font-size:.9rem;line-height:1.28}
 .menu-list .card .row{display:grid;justify-items:end;border:0;padding:0}
-.menu-list .card .row button{min-width:69px;background:#fffdf8;color:#244c36;font-weight:700}
-.cart-dock{position:fixed;z-index:2;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(430px,calc(100% - 28px));text-align:center;box-shadow:0 4px 20px #15291a32;padding:13px}
-.dish-name{padding:0;background:transparent;border:0;text-align:left;min-height:0;font-weight:700}
-.dish-name:focus-visible,.dish-name:hover{text-decoration:underline}
-#dishDialog{border:1px solid #ded9cd;border-radius:14px;color:#25322b;background:#fffdf8;width:min(490px,calc(100% - 26px));max-height:86vh;padding:18px}
-#dishDialog::backdrop{background:#19251cc0}
+.menu-list .card .row button{min-width:65px;border:1px solid #adc5b5;color:var(--forest);background:#f4f8f2;font-weight:700}
+.cart-dock{position:fixed;z-index:3;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(450px,calc(100% - 28px));text-align:center;box-shadow:0 5px 16px #162e2533;padding:13px}
+#dishDialog{border:1px solid var(--line);border-radius:14px;background:white;color:var(--ink);width:min(510px,calc(100% - 26px));max-height:88vh;padding:18px}
+#dishDialog::backdrop{background:#172b237e}
 #dishForm{margin:0;max-width:none;gap:12px}
 .dish-sheet-top{display:flex;align-items:start;justify-content:space-between;gap:16px}
-#dishImage{display:block;width:100%;height:190px;object-fit:cover;object-position:75% center;border-radius:8px}
-#dishDescription{margin:0;color:#4e5c52}
+#dishImage{width:100%;height:clamp(120px,37vw,210px);object-fit:cover;border-radius:9px}
+#dishDescription{margin:0;color:#4c5751}
 #dishAddons label,#offerLabel{display:flex;align-items:center;gap:8px}
 #dishAddons input,#offerLabel input{min-height:auto}
-#addonField{border:1px solid #ded9cd;border-radius:8px;padding:10px}
-#basket .row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px}
-#basket p{margin:5px 0;color:#4e5c52}
-#continueCheckout{display:block;margin-top:16px}
+#addonField{border:1px solid var(--line);border-radius:8px;padding:10px}
+.dish-quantity{display:flex;align-items:center;justify-content:space-between}
+.stepper{display:inline-flex;align-items:center;gap:4px;background:#eff3ee;border-radius:8px;padding:2px;color:var(--forest)}
+.stepper button{padding:4px 8px;min-width:34px;min-height:34px;border:0;background:transparent;color:var(--forest);font-weight:900}
+.stepper span,.stepper input{width:34px;text-align:center;padding:2px;border:0;background:transparent;color:var(--forest);font-weight:700;appearance:textfield}
+.stepper input::-webkit-inner-spin-button,.stepper input::-webkit-outer-spin-button{appearance:none}
+.cart-heading{margin:4px 0 16px;display:grid;gap:10px;justify-items:start}
+.cart-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,340px);gap:20px;align-items:start}
+#basketCount{font-weight:700;color:#4c5751}
+#basket .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:12px;background:white;border:1px solid var(--line);border-radius:9px;margin-bottom:8px}
+#basket .row:has(img:not([hidden])){grid-template-columns:54px minmax(0,1fr) auto}
+#basket img{width:54px;height:54px;object-fit:cover;border-radius:7px}
+#basket p{margin:4px 0;color:#4c5751;font-size:.88rem;overflow-wrap:anywhere}
+.basket-actions{display:grid;justify-items:end;gap:3px}
+.basket-actions>button{border:0;background:none;min-height:31px;padding:2px 8px;color:var(--forest)}
+.bill-summary,#checkoutPanel{background:white;border:1px solid var(--line);border-radius:12px;padding:18px}
+.bill-total{display:flex;justify-content:space-between;gap:12px;margin:16px 0;padding-top:11px;border-top:1px solid var(--line)}
+#continueCheckout,#checkout .primary,#confirmDish{width:100%}
+#tableGate,#checkoutMessage{font-size:.92rem;color:var(--accent);margin:10px 0 0}
+#checkoutPanel{max-width:480px}
+#checkout{margin:12px 0 0;max-width:none}
+#checkout h2,#checkoutTable{margin:0}
+#checkoutTable{color:var(--forest);font-weight:700}
+#backToCart{padding:4px 0;border:0;background:none;color:var(--forest);font-weight:700}
 .order-steps{list-style:none;display:flex;flex-wrap:wrap;gap:7px;margin:14px 0;padding:0}
-.order-steps li{border:1px solid #ded9cd;padding:7px 9px;border-radius:5px;color:#4e5c52}
-.order-steps li[data-reached]{background:#e3eee4;color:#223f2f;border-color:#bed1bf}
-.order-steps li[aria-current=step]{background:#244c36;color:white;border-color:#244c36}
-@media(max-width:600px){#dishDialog{margin:auto auto 0;border-radius:14px 14px 0 0;width:100%;max-width:100%;max-height:90dvh}#basket .row{grid-template-columns:minmax(0,1fr) auto}#basket .row>div{grid-column:1/-1}}
-@media(max-width:700px){.menu-list{grid-template-columns:1fr}.menu-toolbar>div{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}.menu-toolbar label{width:100%}.guest header{flex-direction:row;align-items:center;flex-wrap:wrap;position:static}.guest .menu-toolbar{top:0}.guest main{padding-top:20px}.guest .hero{background-image:linear-gradient(90deg,#211d14df,#211d1430),url('/terrace-food-hero.png');background-position:65% center}}
+.order-steps li{border:1px solid var(--line);padding:7px 9px;border-radius:5px;color:#4c5751}
+.order-steps li[data-reached]{background:#e3eee4;color:var(--forest)}
+.order-steps li[aria-current=step]{background:var(--forest);color:white}
+@media(max-width:700px){
+  .guest header{flex-wrap:wrap;position:static}
+  .guest header nav a{padding:6px 7px;min-height:40px}
+  .guest main{padding-top:14px}
+  .guest .hero{background-image:linear-gradient(90deg,#182a20c9,#182a2020),url('/terrace-food-hero.png');background-position:62% center}
+  .featured-grid{grid-template-columns:repeat(3,minmax(160px,1fr));overflow:auto;scrollbar-width:thin}
+  .guest .menu-toolbar{top:0}
+  .menu-toolbar>div{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+  .menu-list,.cart-layout{grid-template-columns:minmax(0,1fr)}
+  #dishDialog{margin:auto auto 0;width:100%;max-width:100%;border-radius:14px 14px 0 0}
+}
+
+.guest img{object-view-box:var(--photo-crop,none)}

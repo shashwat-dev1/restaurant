@@ -1,3 +1,5 @@
+import photos from './guest-photos.js'
+
 const get = id => document.getElementById(id)
 const el = (tag, value) => Object.assign(document.createElement(tag), { textContent:value })
 const currency = amount => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(amount / 100)
@@ -20,6 +22,8 @@ let restaurant = { name:'The Tasty Terrace', confirmationMinutes:5 }
 api('restaurant').then(settings => {
   restaurant = settings
   document.querySelector('header .brand').textContent = settings.name
+  document.querySelector('.home-footer strong').textContent = settings.name
+  get('restaurantContact').textContent = [settings.address,settings.phone].filter(Boolean).join(' · ')
 }).catch(() => {})
 
 let menu = [], pending = false
@@ -44,6 +48,43 @@ function button(label, handler) {
   b.onclick = handler
   return b
 }
+const tableReady = () => !!table && diningSession !== undefined
+get('tableGate').textContent = table ? 'Checking your table…' : 'Scan the QR code on your table to order.'
+const photoFor = dish => dish.image || (photos[dish.id] ? '/terrace-food-hero.png' : '')
+function applyPhoto(image,dish) {
+  image.alt = dish.name
+  image.style.setProperty('--photo-crop', photoFor(dish) === '/terrace-food-hero.png' ? photos[dish.id] ?? 'none' : 'none')
+  image.onerror = () => {
+    image.onerror = null
+    if (dish.image && image.getAttribute('src') !== dish.image) image.src = dish.image
+    else image.hidden = true
+  }
+  image.onload = () => { image.hidden = false }
+  const source = photoFor(dish)
+  image.hidden = !source
+  if (source) image.src = source
+  else image.removeAttribute('src')
+}
+function renderHome() {
+  const featured = ['paneer-tikka','dal-makhani','garlic-naan'].map(id => menu.find(item => item.id === id)).filter(Boolean)
+  get('signatures').hidden = !featured.length
+  get('featuredDishes').replaceChildren(...featured.map(dish => {
+    const link = el('a','')
+    link.href = '/menu?dish=' + encodeURIComponent(dish.name)
+    const image = document.createElement('img')
+    image.loading = 'lazy'
+    applyPhoto(image,dish)
+    link.append(image,el('h3',dish.name),el('p',dish.description),el('strong',currency(dish.price)))
+    return link
+  }))
+  get('homeCategories').hidden = !menuCategories.length
+  get('homeCategoryList').replaceChildren(...menuCategories.map(category => {
+    const link = el('a',category)
+    link.href = '/menu?category=' + encodeURIComponent(category)
+    return link
+  }))
+}
+get('search').value = query.get('dish') ?? ''
 get(query.has('table') ? 'menu' : view ?? 'home').hidden = false
 function renderMenu() {
   const category = get('category').value
@@ -54,14 +95,13 @@ function renderMenu() {
     const card = el('article','')
     card.className = 'card'
     card.dataset.category = dish.category
-    if (dish.image) {
+    if (photoFor(dish)) {
       const img = document.createElement('img')
-      img.src = dish.image
-      img.alt = dish.name
+      applyPhoto(img,dish)
       img.loading = 'lazy'
       card.append(img)
     }
-    const add = button(dish.available ? 'Add' : 'Sold out', () => openDish(dish))
+    const add = button(dish.available ? (cart.has(dish.id) ? 'Edit' : 'Add') : 'Sold out', () => openDish(dish))
     add.disabled = !dish.available
     const row = el('div','')
     row.className = 'row'
@@ -103,8 +143,7 @@ function openDish(dish) {
   get('dishTitle').textContent = dish.name
   get('dishDescription').textContent = dish.description
   const image = get('dishImage')
-  image.hidden = !dish.image
-  if (dish.image) { image.src = dish.image; image.alt = dish.name }
+  applyPhoto(image,dish)
   get('portionLabel').hidden = !dish.variants?.length
   get('dishVariant').replaceChildren(new Option('Regular',''),...(dish.variants ?? []).map(option => new Option(option.name + ' · +' + currency(option.priceDelta),option.id)))
   get('dishVariant').value = selection?.variant ?? ''
@@ -132,19 +171,29 @@ function updateDishTotal() {
 }
 get('closeDish').onclick = () => get('dishDialog').close()
 get('dishForm').oninput = updateDishTotal
+for (const [id,delta] of [['dishMinus',-1],['dishPlus',1]]) {
+  get(id).onclick = () => {
+    const quantity = get('dishQuantity')
+    quantity.value = Math.max(1,Math.min(20,(Number(quantity.value) || 1) + delta))
+    updateDishTotal()
+  }
+}
 get('dishForm').onsubmit = event => {
   event.preventDefault()
   if (!selectedDish.available) return
   cart.set(selectedDish.id,Number(get('dishForm').elements.quantity.value))
   choices.set(selectedDish.id,dishSelection())
   renderCart()
+  renderMenu()
   get('dishDialog').close()
 }
 get('continueCheckout').onclick = () => {
+  if (!tableReady()) return
   checkoutOpen = true
   renderCart()
   get('phone').focus()
 }
+get('backToCart').onclick = () => { checkoutOpen = false; renderCart() }
 function renderCart() {
   sessionStorage.setItem(cartKey,JSON.stringify([...cart]))
   sessionStorage.setItem(choicesKey,JSON.stringify([...choices]))
@@ -158,22 +207,43 @@ function renderCart() {
     const details = el('div','')
     const selection = choices.get(id)
     const options = [...(dish.variants ?? []),...(dish.addons ?? [])].filter(option => option.id === selection?.variant || selection?.addons?.includes(option.id))
-    details.append(el('strong',qty + ' × ' + dish.name),el('p',currency(qty * linePrice(dish))))
+    details.append(el('strong',dish.name),el('p',currency(qty * linePrice(dish))))
     if (options.length || selection?.note) details.append(el('p',[...options.map(option => option.name),selection?.note].filter(Boolean).join(' · ')))
-    row.append(details,button('Edit',() => openDish(dish)),button('Remove one', () => {
+    const actions = el('div','')
+    actions.className = 'basket-actions'
+    const step = el('div','')
+    step.className = 'stepper'
+    const minus = button('−',() => {
       if (qty === 1) { cart.delete(id); choices.delete(id) }
       else cart.set(id,qty - 1)
       renderCart()
-    }))
+    })
+    minus.setAttribute('aria-label','Remove one ' + dish.name)
+    const plus = button('+',() => { cart.set(id,qty + 1); renderCart() })
+    plus.setAttribute('aria-label','Add one ' + dish.name)
+    plus.disabled = qty >= 20
+    step.append(minus,el('span',qty),plus)
+    actions.append(step,button('Edit',() => openDish(dish)))
+    if (photoFor(dish)) {
+      const image = document.createElement('img')
+      applyPhoto(image,dish)
+      row.append(image)
+    }
+    row.append(details,actions)
     return row
   }))
   get('count').textContent = count || ''
+  get('basketCount').textContent = count ? count + (count === 1 ? ' item in cart' : ' items in cart') : ''
   const eligible = count && diningSession && offer && offer.expiresAt > Date.now() && offer.session !== diningSession && total >= offer.minimum
   get('offerLabel').hidden = !eligible
   if (!eligible) get('useOffer').checked = false
   else get('offerCopy').textContent = 'Apply your ' + currency(offer.amount) + ' next-visit offer'
   get('total').textContent = count ? currency(eligible && get('useOffer').checked ? Math.max(0,total - offer.amount) : total) : 'Your cart is empty.'
   get('continueCheckout').hidden = !count || checkoutOpen
+  get('continueCheckout').disabled = !tableReady()
+  get('tableGate').hidden = tableReady() || !count
+  get('cartSummary').hidden = checkoutOpen && count > 0
+  get('checkoutPanel').hidden = !count || !checkoutOpen
   get('checkout').hidden = !count || !checkoutOpen
   get('cartDock').hidden = !count || !(view === 'menu' || query.has('table'))
   get('cartDock').textContent = count + (count === 1 ? ' item · ' : ' items · ') + currency(total) + ' · View order'
@@ -188,7 +258,7 @@ async function loadMenu() {
     menuCategories = [...new Set([...(data.categories ?? []),...menu.map(dish => dish.category)])]
     menu.sort((a,b) => menuCategories.indexOf(a.category) - menuCategories.indexOf(b.category) ||
       Number(Boolean(b.popular)) - Number(Boolean(a.popular)) || a.name.localeCompare(b.name))
-    const category = get('category').value
+    const category = get('category').options.length ? get('category').value : query.get('category')
     get('category').replaceChildren(...['All dishes',...menuCategories].map((label,index) => new Option(label,index ? label : '')))
     get('categoryNav').replaceChildren(...[...get('category').options].map(option => {
       const control = button(option.text,() => { get('category').value = option.value; renderMenu() })
@@ -199,10 +269,14 @@ async function loadMenu() {
     for (const id of cart.keys()) if (!menu.some(dish => dish.id === id)) cart.delete(id)
     renderMenu()
     renderCart()
+    if (view === 'home') renderHome()
     get('social').replaceChildren()
+    get('homeSocial').replaceChildren()
     for (const [id,label] of Object.entries({INSTAGRAM:'Instagram', FACEBOOK:'Facebook', YOUTUBE:'YouTube', GOOGLE_REVIEW:'Review us on Google'})) {
       if (!data.links[id]?.startsWith('https://')) continue
-      get('social').append(Object.assign(el('a',label),{href:data.links[id],target:'_blank',rel:'noopener noreferrer'}))
+      const link = Object.assign(el('a',label),{href:data.links[id],target:'_blank',rel:'noopener noreferrer'})
+      get('social').append(link)
+      get('homeSocial').append(link.cloneNode(true))
     }
     get('menuMessage').textContent = menu.length ? '' : 'The menu is being prepared.'
   } catch (error) { get('menuMessage').textContent = error.message }
@@ -225,6 +299,8 @@ async function validateTable() {
     diningSession = state.session
     get('tableWelcome').textContent = 'Dine in · ' + state.name
     get('cartTable').textContent = state.name
+    get('cartTable').hidden = false
+    get('checkoutTable').textContent = 'Ordering for ' + state.name
     if (menu.length) renderCart()
     if (state.session) {
       const guest = JSON.parse(sessionStorage.getItem('guest:' + state.session) ?? 'null')
@@ -237,6 +313,7 @@ async function validateTable() {
   } catch (error) {
     get('tableWelcome').textContent = error.message
     get('checkoutMessage').textContent = error.message
+    get('tableGate').textContent = error.message
   }
 }
 get('phone').oninput = () => {
