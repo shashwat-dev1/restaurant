@@ -126,5 +126,11 @@ with sync_playwright() as p:
     guest.wait_for_url('**/order/*')
     guest.get_by_text('Offer applied',exact=False).wait_for()
     assert guest.evaluate("JSON.parse(sessionStorage.getItem('terraceCoupon'))") is None
+    extra_id=urlparse(guest.url).path.split('/')[-1]
+    cancelled=admin_ctx.request.post(base+'/api?action=advance',data={
+        'id':extra_id,'from':'placed','to':'cancelled','reason':'End-of-test cleanup'
+    })
+    assert cancelled.ok
+    assert admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'close'}).ok
     assert not errors,errors
 print('Browser checks passed with 5 independent role sessions, 20 responsive screenshots, and Table 14 checkout to recorded payment.')

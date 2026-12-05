@@ -4,6 +4,8 @@
 
 The existing restaurant deployment and Firebase project remain separate from this ERP demo. The hosted demo uses its own Firebase project and Vercel project. Its /demo page links to the shared Table 14 guest QR and the protected staff portals. Demo accounts use separate role passwords and are provisioned only in the demo database. The customer checkout accepts a valid-format mobile number for transaction association. The seeded customers have synthetic contact identifiers and no deliverable contact channels.
 
+[Hosted ERP demo](https://tasty-terrace-erp-demo.vercel.app/demo) · [Existing restaurant site](https://tasty-terrace.vercel.app/)
+
 ### Local seed and test
 
 ```powershell
@@ -56,3 +58,11 @@ Link an isolated Vercel project to the demo build. Set FIREBASE_SERVICE_ACCOUNT 
 - [Petpooja QR ordering](https://www.petpooja.com/poss/scan-and-order)
 - [Petpooja kitchen display](https://www.petpooja.com/poss/kitchen-display-system)
 - [Petpooja recipe and inventory workflows](https://www.petpooja.com/poss/restaurant-inventory-management-software)
+
+## Test results
+
+- Vercel built and deployed the ERP demo on the isolated project. Its public menu returned 101 dishes and its unauthenticated staff API returned HTTP 401.
+- Chromium passed the hosted lifecycle with independent guest, admin, kitchen, waiter, and cashier sessions. It covered QR entry to Table 14, checkout, kitchen estimates and transitions, recipe consumption, customer tracking, a game, manual UPI recording, feedback, CRM spending, next-visit offer claim, and redemption at a new table. It also verified that another browser could not open the guest's private order.
+- Browser runs captured the guest menu, admin overview, and kitchen, cashier, and waiter portals at 390, 768, 1280, and 1920 px. The visual review reduced heading size and fixed the mobile category strip.
+- The emulator passed concurrent orders competing for the last portion, checkout and payment retries, cancellation races, stale session rejection, table reset, unauthorized actions, duplicate purchase receipt handling, POS price checks, and item readiness updates.
+- The seed audit reconciled 1,500 payment totals, ingredient balances and reservations, and customer points against the loyalty ledger. Three unit tests and JavaScript syntax checks passed.
