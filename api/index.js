@@ -4,6 +4,8 @@ import { getFirestore } from 'firebase-admin/firestore'
 import QRCode from 'qrcode'
 import { validPhone, validKey, nextStatus, fail, makeOrder } from '../domain.js'
 import { login, logout, staffFor } from '../staff-auth.js'
+import { overview, customerDirectory, customerProfile } from '../reporting.js'
+import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
 
 function database() {
   if (!getApps().length) {
@@ -11,6 +13,19 @@ function database() {
     initializeApp(json ? { credential:cert(JSON.parse(json)) } : { projectId:process.env.GCLOUD_PROJECT })
   }
   return getFirestore()
+}
+
+function demoTable() {
+  const url = process.env.DEMO_TABLE_URL
+  if (!url) return { url:null }
+  const project = process.env.FIREBASE_SERVICE_ACCOUNT
+    ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT).project_id
+    : process.env.GCLOUD_PROJECT
+  if (!project?.startsWith('tasty-terrace-demo-') &&
+      !(project?.startsWith('demo-') && process.env.FIRESTORE_EMULATOR_HOST)) return {url:null}
+  const parsed = new URL(url)
+  if (parsed.pathname !== '/menu' || !parsed.searchParams.has('table') || !parsed.searchParams.has('token')) return {url:null}
+  return {url:parsed.href}
 }
 
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -34,7 +49,11 @@ function orderAccess(id, fingerprint) {
   return createHmac('sha256', process.env.PROFILE_SECRET).update('tracking:' + id + ':' + fingerprint).digest('hex')
 }
 
-async function place(db, body) {
+function couponAccess(id) {
+  return createHmac('sha256',process.env.PROFILE_SECRET).update('coupon:' + id).digest('hex')
+}
+
+async function place(db, body, operator) {
   const customerId = profileId(body.phone)
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   const note = typeof body.note === 'string' ? body.note.trim() : ''
@@ -44,7 +63,12 @@ async function place(db, body) {
       !lines || Array.isArray(lines) || typeof lines !== 'object') fail('Check your checkout details.')
   const entries = Object.entries(lines).sort(([a],[b]) => a.localeCompare(b))
   if (!entries.length || entries.length > 25 || entries.some(([id, qty]) => !validKey(id) || !Number.isInteger(qty) || qty < 1 || qty > 20)) fail('Check the quantities in your cart.')
-  const fingerprint = hash(JSON.stringify([body.table, body.session ?? null, body.token ?? '', customerId, name, note, body.total, entries]))
+  const coupon = body.coupon
+  if (coupon && (!validKey(coupon.id) || typeof coupon.access !== 'string' || typeof body.payable !== 'number')) fail('Invalid offer.')
+  const data = [body.table, body.session ?? null, body.token ?? '', customerId, name, note, body.total, entries]
+  if (coupon) data.push(coupon.id,body.payable)
+  if (operator) data.push(operator.username)
+  const fingerprint = hash(JSON.stringify(data))
   const legacyFingerprint = hash(JSON.stringify([body.table, customerId, name, note, body.total, entries]))
   const orderRef = db.doc('orders/' + body.request)
   const profileRef = db.doc('customers/' + customerId)
@@ -55,12 +79,37 @@ async function place(db, body) {
       return { id:orderRef.id, access:orderAccess(orderRef.id, prior.fingerprint) }
     }
     const [table, customer, ...menu] = await tx.getAll(db.doc('tables/' + body.table), profileRef, ...entries.map(([id]) => db.doc('menu/' + id)))
-    const dining = checkTable(table, typeof body.token === 'string' ? body.token : '')
+    const dining = operator ? table.data() : checkTable(table, typeof body.token === 'string' ? body.token : '')
+    if (operator && (!dining?.active || !dining.sessionId || dining.sessionUntil <= Date.now())) fail('Open a dining session before taking orders.',409)
     if (dining.tokenHash && dining.sessionId !== body.session) fail('Your dining session changed. Scan the table QR again.', 409)
     const order = makeOrder(Object.fromEntries(entries), Object.fromEntries(menu.map(doc => [doc.id, doc.data()])))
     if (order.total !== body.total) fail('Menu prices changed. Refresh the menu before ordering.', 409)
+    if (coupon) {
+      const ref = db.collection('coupons').doc(coupon.id)
+      const offer = (await tx.get(ref)).data()
+      if (!offer?.claimedAt || offer.customerId !== customerId || offer.sessionId === dining.sessionId ||
+          offer.expiresAt <= Date.now() || offer.redeemedAt || order.total < offer.minimum ||
+          !equal(coupon.access,couponAccess(ref.id))) fail('This offer is unavailable for this order.',409)
+      const discount = Math.min(offer.amount,order.total)
+      if (body.payable !== order.total - discount) fail('The offer total changed. Review the order again.',409)
+      order.subtotal = order.total
+      order.discount = discount
+      order.total -= discount
+      order.couponId = ref.id
+    }
     const stockRefs = Object.keys(order.ingredients).map(id => db.doc('inventory/' + id))
     const stock = stockRefs.length ? await tx.getAll(...stockRefs) : []
+    const ingredientCost = Object.fromEntries(stock.map(doc => [doc.id,doc.get('unitCostPaise')]))
+    const dishById = Object.fromEntries(menu.map(doc => [doc.id,doc.data()]))
+    for (const line of order.items) {
+      const dish = dishById[line.id]
+      line.category = dish.category ?? 'Uncategorised'
+      const recipe = Object.entries(dish.recipe)
+      if (recipe.every(([sku]) => Number.isSafeInteger(ingredientCost[sku]))) {
+        line.foodCost = recipe.reduce((sum,[sku,amount]) => sum + ingredientCost[sku] * amount,0)
+      }
+    }
+    if (coupon) tx.update(db.collection('coupons').doc(coupon.id),{ redeemedAt:Date.now(), redeemedOrderId:orderRef.id })
     for (const doc of stock) {
       const amount = order.ingredients[doc.id]
       const reserved = doc.get('reserved') ?? 0
@@ -69,7 +118,7 @@ async function place(db, body) {
       tx.create(db.collection('stockMovements').doc(), { sku:doc.id, delta:0, reservedDelta:amount, orderId:orderRef.id, reason:'checkout reservation', at:Date.now() })
     }
     if (!customer.exists) tx.create(profileRef, { name, phone:body.phone, createdAt:Date.now() })
-    tx.create(orderRef, { ...order, customerId, name, note, table:dining.name, tableId:table.id, sessionId:dining.sessionId ?? null, fingerprint, protectedTracking:true, stockState:'reserved', status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now() }] })
+    tx.create(orderRef, { ...order, customerId, name, note, table:dining.name, tableId:table.id, sessionId:dining.sessionId ?? null, fingerprint, protectedTracking:true, stockState:'reserved', status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now(), ...(operator ? {by:operator.username} : {}) }] })
     return { id:orderRef.id, access:orderAccess(orderRef.id, fingerprint) }
   })
 }
@@ -93,6 +142,14 @@ async function advance(db, body, staff) {
     const beforePreparation = cancel && ['placed','accepted'].includes(order.status)
     const held = order.stockState === 'reserved'
     const consume = held && body.to === 'preparing'
+    if (beforePreparation && order.couponId) {
+      const couponRef = db.collection('coupons').doc(order.couponId)
+      const redeemed = (await tx.get(couponRef)).data()
+      if (redeemed?.redeemedOrderId === ref.id) {
+        // The actual update follows the ingredient reads below.
+        order.releaseCoupon = couponRef
+      }
+    }
     if (beforePreparation || consume) {
       const refs = Object.keys(order.ingredients).map(id => db.doc('inventory/' + id))
       const stock = refs.length ? await tx.getAll(...refs) : []
@@ -107,8 +164,30 @@ async function advance(db, body, staff) {
       }
     }
     const at = Date.now()
+    if (order.releaseCoupon) tx.update(order.releaseCoupon,{ redeemedAt:null, redeemedOrderId:null })
+    let reward
+    if (body.to === 'paid') {
+      const policy = (await tx.get(db.doc('settings/loyalty'))).data()
+      if (policy?.enabled && order.customerId && order.sessionId) {
+        const member = db.collection('loyaltyAccounts').doc(order.customerId)
+        const visit = db.collection('loyaltyVisits').doc(hash(order.customerId + ':' + order.sessionId))
+        const [account,dining] = await tx.getAll(member,visit)
+        const visits = (account.get('visits') ?? 0) + (dining.exists ? 0 : 1)
+        const points = Math.floor(order.total / policy.paisePerPoint)
+        tx.set(member,{ visits, points:(account.get('points') ?? 0) + points, updatedAt:at },{merge:true})
+        if (!dining.exists) tx.create(visit,{ customerId:order.customerId, sessionId:order.sessionId, at })
+        tx.create(db.collection('loyaltyLedger').doc(ref.id),{ customerId:order.customerId, points, at, amount:order.total })
+        reward = { points }
+        if (!dining.exists && policy.visitMilestones.includes(visits) && order.total > 0) {
+          const expiresAt = at + policy.validDays * 86400000
+          tx.create(db.collection('coupons').doc(ref.id),{ customerId:order.customerId, sessionId:order.sessionId,
+            amount:policy.couponAmount, minimum:policy.couponMinimum, expiresAt, issuedAt:at })
+          reward.coupon = { amount:policy.couponAmount, minimum:policy.couponMinimum, expiresAt }
+        }
+      }
+    }
     const event = { status:body.to, at, by:staff.username, ...(cancel ? { reason } : {}) }
-    tx.update(ref, { status:body.to, events:[...order.events, event], ...(consume ? { stockState:'consumed' } : beforePreparation && held ? { stockState:'released' } : {}), ...(body.to === 'paid' ? { payment:{ method:body.method, amount:order.total, recordedAt:at, recordedBy:staff.username } } : {}) })
+    tx.update(ref, { status:body.to, events:[...order.events, event], ...(consume ? { stockState:'consumed' } : beforePreparation && held ? { stockState:'released' } : {}), ...(body.to === 'paid' ? { payment:{ method:body.method, amount:order.total, recordedAt:at, recordedBy:staff.username } } : {}), ...(reward ? { reward } : {}) })
     return { status:body.to }
   })
 }
@@ -146,7 +225,7 @@ async function saveCatalog(db, body, staff) {
       if (current.exists && current.get('unit') !== body.unit) fail('Stock units cannot change after creation.',409)
       fields = { name, unit:body.unit, low:body.low, ...(current.exists ? {} : { quantity:0 }) }
     } else {
-      const { category, price, description, image, available, recipe } = body
+      const { category, price, description, image, available, recipe, prepMinutes, dietary, popular } = body
       if (typeof category !== 'string' || !category.trim() || category.length > 60 || !Number.isSafeInteger(price) || price < 0 || price > 10000000 ||
           typeof description !== 'string' || description.length > 400 || typeof image !== 'string' || image.length > 1000 ||
           (image && !image.startsWith('https://')) || typeof available !== 'boolean' || !recipe || typeof recipe !== 'object' || Array.isArray(recipe)) fail('Check the menu item details.')
@@ -154,7 +233,10 @@ async function saveCatalog(db, body, staff) {
       if (!ingredients.length || ingredients.length > 20 || ingredients.some(([id, amount]) => !validKey(id) || !Number.isSafeInteger(amount) || amount < 1 || amount > 1000000)) fail('Enter valid recipe ingredients.')
       const stock = await tx.getAll(...ingredients.map(([id]) => db.collection('inventory').doc(id)))
       if (stock.some(item => !item.exists)) fail('An ingredient code does not exist.')
-      fields = { name, category:category.trim(), price, description, image, available, recipe }
+      if (prepMinutes !== undefined && (!Number.isInteger(prepMinutes) || prepMinutes < 1 || prepMinutes > 180)) fail('Enter a preparation time from 1 to 180 minutes.')
+      if (dietary !== undefined && !['vegetarian','vegan','non-vegetarian'].includes(dietary)) fail('Select a dietary classification.')
+      fields = { name, category:category.trim(), price, description, image, available, recipe,
+        ...(prepMinutes !== undefined ? { prepMinutes } : {}), ...(dietary !== undefined ? { dietary } : {}), ...(typeof popular === 'boolean' ? { popular } : {}) }
     }
     if (current.exists) tx.update(ref,fields)
     else tx.create(ref,fields)
@@ -207,6 +289,20 @@ async function updateEstimate(db, body, staff) {
   return { updated:true }
 }
 
+async function markItemReady(db, body, staff) {
+  if (!validKey(body.id) || !validKey(body.item)) fail('Invalid kitchen ticket item.')
+  const ref = db.collection('orders').doc(body.id)
+  return db.runTransaction(async tx => {
+    const order = (await tx.get(ref)).data()
+    if (!order || order.status !== 'preparing') fail('This ticket is no longer in preparation.',409)
+    if (!order.items.some(line => line.id === body.item)) fail('Item not found.',404)
+    if (order.itemProgress?.[body.item]) return { ready:true }
+    const at = Date.now()
+    tx.update(ref,{ itemProgress:{ ...order.itemProgress, [body.item]:{ at, by:staff.username } } })
+    return { ready:true }
+  })
+}
+
 async function submitFeedback(db, req, body) {
   const ratings = [body.food,body.service,body.overall]
   if (!validKey(body.id) || ratings.some(value => !Number.isInteger(value) || value < 1 || value > 5) ||
@@ -234,8 +330,36 @@ async function salesReport(db, query) {
 }
 
 const rows = snapshot => snapshot.docs.map(doc => ({ ...doc.data(), id:doc.id }))
-const summary = ({ id, table, items, total, status, createdAt, events, note, name, payment, requests, readyEstimate }) =>
-  ({ id, table, items, total, status, createdAt, events, note, name, payment, requests, readyEstimate })
+const summary = ({ id, table, items, total, status, createdAt, events, note, name, payment, requests, readyEstimate, reward, discount, subtotal, itemProgress }) =>
+  ({ id, table, items, total, status, createdAt, events, note, name, payment, requests, readyEstimate, reward, discount, subtotal, itemProgress })
+
+async function claimCoupon(db, req, body) {
+  if (!validKey(body.id)) fail('Invalid order.')
+  const ticket = db.collection('orders').doc(body.id)
+  const ref = db.collection('coupons').doc(body.id)
+  return db.runTransaction(async tx => {
+    const [order,coupon] = await tx.getAll(ticket,ref)
+    if (!order.get('protectedTracking') || !equal(req.headers.authorization ?? '', 'Bearer ' + orderAccess(ticket.id,order.get('fingerprint')))) fail('Order not found.',404)
+    const offer = coupon.data()
+    if (!offer || offer.expiresAt <= Date.now() || offer.redeemedAt) fail('This offer has expired or been used.',409)
+    if (!offer.claimedAt) tx.update(ref,{ claimedAt:Date.now() })
+    return { id:ref.id, access:couponAccess(ref.id), amount:offer.amount, minimum:offer.minimum, expiresAt:offer.expiresAt }
+  })
+}
+
+async function saveLoyalty(db,body,staff) {
+  const { enabled,paisePerPoint,couponAmount,couponMinimum,validDays,visitMilestones } = body
+  const bounded = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max
+  if (typeof enabled !== 'boolean' || !bounded(paisePerPoint,100,10000000) || !bounded(couponAmount,100,1000000) ||
+      !bounded(couponMinimum,couponAmount,10000000) || !bounded(validDays,1,365) || !Array.isArray(visitMilestones) ||
+      visitMilestones.length > 20 || visitMilestones.some(value => !bounded(value,1,1000))) fail('Check the loyalty rule values.')
+  const policy = { enabled,paisePerPoint,couponAmount,couponMinimum,validDays,visitMilestones:[...new Set(visitMilestones)].sort((a,b) => a-b) }
+  const batch = db.batch()
+  batch.set(db.doc('settings/loyalty'),policy)
+  batch.create(db.collection('auditLogs').doc(),{ action:'saveLoyalty', by:staff.username, at:Date.now(), policy })
+  await batch.commit()
+  return policy
+}
 
 async function changeTable(db, body, staff, req) {
   if (typeof body.id !== 'string' || !/^\d{1,4}$/.test(body.id)) fail('Enter a table number from 1 to 9999.')
@@ -280,7 +404,7 @@ export default async function handler(req, res) {
   try {
     const query = new URL(req.url, 'http://localhost').searchParams
     const action = query.get('action')
-    const method = ['menu','track','staff','table','session','salesReport'].includes(action) ? 'GET' : 'POST'
+    const method = ['menu','track','staff','table','session','salesReport','overview','customers','customer','purchasing','posTables','demoTable','loyaltySettings'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
     if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
     if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
@@ -293,12 +417,13 @@ export default async function handler(req, res) {
         const [menu, inventory] = await Promise.all([db.collection('menu').get(), db.collection('inventory').get()])
         const stock = Object.fromEntries(rows(inventory).map(item => [item.id,item.quantity - (item.reserved ?? 0)]))
         result = {
-          menu:rows(menu).map(({recipe, available, ...dish}) => ({ ...dish, available:available && Object.entries(recipe).every(([sku, count]) => (stock[sku] ?? 0) >= count) })),
+          menu:rows(menu).map(({recipe, available, foodCost, ...dish}) => ({ ...dish, available:available && Object.entries(recipe).every(([sku, count]) => (stock[sku] ?? 0) >= count) })),
           links:Object.fromEntries(['INSTAGRAM','FACEBOOK','YOUTUBE','GOOGLE_REVIEW'].map(key => [key, process.env[key + '_URL'] ?? '']))
         }
         break
       }
       case 'login': result = await login(db, req, res, body); break
+      case 'demoTable': result = demoTable(); break
       case 'logout': result = await logout(db, req, res); break
       case 'session': result = await staffFor(db, req); break
       case 'table': {
@@ -313,8 +438,24 @@ export default async function handler(req, res) {
       case 'requestService': result = await requestService(db, req, body); break
       case 'acknowledgeService': result = await acknowledgeService(db, body, await staffFor(db, req, [...operationalRoles,'waiter'])); break
       case 'updateEstimate': result = await updateEstimate(db, body, await staffFor(db, req, [...operationalRoles,'kitchen'])); break
+      case 'markItemReady': result = await markItemReady(db, body, await staffFor(db, req, [...operationalRoles,'kitchen'])); break
       case 'feedback': result = await submitFeedback(db, req, body); break
+      case 'claimCoupon': result = await claimCoupon(db, req, body); break
+      case 'loyaltySettings': await staffFor(db, req, ['owner']); result = (await db.doc('settings/loyalty').get()).data() ?? { enabled:false }; break
+      case 'saveLoyalty': result = await saveLoyalty(db,body,await staffFor(db, req, ['owner'])); break
       case 'salesReport': await staffFor(db, req, operationalRoles); result = await salesReport(db, query); break
+      case 'overview': await staffFor(db, req, operationalRoles); result = await overview(db, query.get('range') ?? 'today'); break
+      case 'customers': await staffFor(db, req, operationalRoles); result = await customerDirectory(db, query); break
+      case 'customer': await staffFor(db, req, operationalRoles); result = await customerProfile(db, query.get('id')); break
+      case 'purchasing': await staffFor(db, req, operationalRoles); result = await purchasing(db); break
+      case 'saveSupplier': result = await saveSupplier(db, body, await staffFor(db, req, operationalRoles)); break
+      case 'receiveStock': result = await receiveStock(db, body, await staffFor(db, req, operationalRoles)); break
+      case 'posTables': {
+        await staffFor(db, req, [...operationalRoles,'cashier'])
+        result = rows(await db.collection('tables').get()).filter(item => item.active && item.sessionUntil > Date.now()).map(({id,name,sessionId}) => ({id,name,sessionId}))
+        break
+      }
+      case 'posPlace': result = await place(db, body, await staffFor(db, req, [...operationalRoles,'cashier'])); break
       case 'place': result = await place(db, body); break
       case 'track': {
         const id = new URL(req.url, 'http://localhost').searchParams.get('id')
@@ -327,6 +468,7 @@ export default async function handler(req, res) {
         if (order.protectedTracking && ['served','paid'].includes(order.status)) result.feedbackReceived = (await db.collection('feedback').doc(id).get()).exists
         delete result.name
         delete result.payment
+        delete result.itemProgress
         result.events = order.events.map(({ status, at }) => ({ status, at }))
         break
       }
@@ -336,17 +478,18 @@ export default async function handler(req, res) {
         if (!Object.hasOwn(permissions,portal)) fail('Unknown portal.', 404)
         const staff = await staffFor(db, req, permissions[portal])
         const manage = portal === 'admin'
-        const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
+        const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
         const orderList = db.collection('orders')
-        const [orders, inventory, movements, tables, catalog] = await Promise.all([
+        const [orders, inventory, movements, tables, catalog, recentPaid] = await Promise.all([
           statuses ? orderList.where('status','in',statuses).get() : orderList.orderBy('createdAt','desc').limit(100).get(),
           manage ? db.collection('inventory').get() : null,
           manage ? db.collection('stockMovements').orderBy('at','desc').limit(50).get() : null,
           manage || portal === 'waiter' ? db.collection('tables').get() : null,
-          manage ? db.collection('menu').get() : null
+          manage ? db.collection('menu').get() : null,
+          portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null
         ])
         const queue = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['ready','served'] }[portal]
-        result = { staff, orders:rows(orders).filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
+        result = { staff, orders:[...rows(orders), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
           if (portal === 'kitchen' || portal === 'waiter') {
             delete order.name
             delete order.payment

@@ -1,5 +1,7 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tasty Terrace Staff Demo</title><link rel="stylesheet" href="/style.css"></head>
-<body><header><a class="brand" href="/">The Tasty Terrace</a><nav aria-label="Demo portals"><button data-role="admin">Admin</button><button data-role="kitchen">Kitchen</button><button data-role="cashier">Cashier</button><button data-role="waiter">Waiter</button></nav></header>
-<main><p>Interactive demo · Sample data</p><h1 id="demoTitle">Try the staff portals</h1><p id="demoIntro">Choose a portal above. Try the full handoff by confirming an order in Kitchen, serving it in Waiter, and recording payment in Cashier.</p><p id="demoStatus" role="status"></p><div id="demoOrders" class="grid"></div><section id="demoMetrics" hidden><h2>Inventory</h2><p>Paneer · <strong id="demoStock"></strong> g available</p><p>Recorded sales · <strong id="demoSales"></strong></p></section><p><button id="demoReset" hidden>Reset sample data</button></p></main>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tasty Terrace ERP Demo</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/guest.css"></head>
+<body class="guest"><header><a class="brand" href="/">The Tasty Terrace</a></header>
+<main><h1>Restaurant demo</h1><p>Try the guest menu and staff workflows using fictional restaurant records. Staff portals require a demo account.</p>
+<p><a id="demoDine" class="primary" href="/menu" hidden>Order at Table 14</a></p><p id="demoAvailability" role="status">Checking table access…</p>
+<nav aria-label="Staff portals"><a href="/admin">Admin</a><a href="/kitchen">Kitchen</a><a href="/cashier">Cashier</a><a href="/waiter">Waiter</a></nav></main>
 <script type="module" src="/demo.js"></script></body></html>

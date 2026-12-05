@@ -1,9 +1,9 @@
 const get = id => document.getElementById(id)
-const el = (tag, value) => Object.assign(document.createElement(tag), { textContent:value })
-const currency = amount => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(amount / 100)
+export const el = (tag, value) => Object.assign(document.createElement(tag), { textContent:value })
+export const currency = amount => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(amount / 100)
 const statuses = { placed:'Placed', accepted:'Accepted', preparing:'Preparing', ready:'Ready', served:'Served', paid:'Paid', cancelled:'Cancelled' }
 const next = { placed:'accepted', accepted:'preparing', preparing:'ready', ready:'served', served:'paid' }
-async function api(action, body, extra = '') {
+export async function api(action, body, extra = '') {
   const res = await fetch('/api?action=' + action + extra, {
     method:body ? 'POST' : 'GET',
     headers:{ 'Content-Type':'application/json',  },
@@ -13,7 +13,7 @@ async function api(action, body, extra = '') {
   if (!res.ok) throw Object.assign(new Error(data.error),{status:res.status})
   return data
 }
-function button(label, handler) {
+export function button(label, handler) {
   const b = el('button',label)
   b.type = 'button'
   b.onclick = handler
@@ -21,30 +21,69 @@ function button(label, handler) {
 }
 function orderCard(order) {
   const card = el('article','')
-  card.append(el('h2',order.table),el('strong',statuses[order.status]),el('p',order.items.map(item => item.quantity + ' × ' + item.name).join(', ')),el('p',currency(order.total)))
+  card.append(el('h2',order.table),el('strong',statuses[order.status]))
+  if (portal === 'kitchen') {
+    const list = el('ul','')
+    for (const item of order.items) {
+      const line = el('li',item.quantity + ' × ' + item.name)
+      const ready = order.itemProgress?.[item.id]
+      if (order.status === 'preparing' && !ready) line.append(button('Mark ' + item.name + ' ready', async () => {
+        try { await api('markItemReady',{ id:order.id,item:item.id }); await refreshStaff() }
+        catch (error) { get('staffMessage').textContent = error.message }
+      }))
+      else if (ready || order.status === 'ready') line.append(el('span',' · Ready'))
+      list.append(line)
+    }
+    card.append(list)
+  } else {
+    card.append(el('p',order.items.map(item => item.quantity + ' × ' + item.name).join(', ')),el('p',currency(order.total)))
+  }
   if (order.note) card.append(el('p',order.note))
   return card
 }
-const portal = location.pathname.split('/')[1] || 'admin'
+export const portal = location.pathname.split('/')[1] || 'admin'
 const portals = { admin:['owner','manager'], kitchen:['owner','manager','kitchen'], cashier:['owner','manager','cashier'], waiter:['owner','manager','waiter'] }
 const titles = { admin:'Restaurant admin', kitchen:'Kitchen', cashier:'Cashier', waiter:'Table service' }
 const actions = { kitchen:['accepted','preparing','ready','cancelled'], cashier:['paid'], waiter:['served'] }
 const loginRoute = '/admin/login'
-const atLogin = location.pathname === loginRoute
+export const atLogin = location.pathname === loginRoute
 let active = false
 let updating = false
+let audio
+let knownTickets
+get('kitchenSound').hidden = portal !== 'kitchen'
+get('kitchenSound').onclick = async () => {
+  audio ??= new AudioContext()
+  if (audio.state === 'running') { await audio.suspend(); get('kitchenSound').textContent = 'Enable ticket sound' }
+  else { await audio.resume(); get('kitchenSound').textContent = 'Mute ticket sound' }
+}
+function notifyNewTickets(orders) {
+  if (portal !== 'kitchen') return
+  const incoming = new Set(orders.filter(order => order.status === 'placed').map(order => order.id))
+  if (knownTickets && audio?.state === 'running' && [...incoming].some(id => !knownTickets.has(id))) {
+    const tone = audio.createOscillator()
+    const volume = audio.createGain()
+    tone.frequency.value = 659
+    volume.gain.setValueAtTime(0.10,audio.currentTime)
+    volume.gain.exponentialRampToValueAtTime(0.01,audio.currentTime + 0.24)
+    tone.connect(volume).connect(audio.destination)
+    tone.start()
+    tone.stop(audio.currentTime + 0.25)
+  }
+  knownTickets = incoming
+}
 get('staffForm').hidden = !atLogin
 get('portalTitle').textContent = atLogin ? 'Staff sign-in' : titles[portal]
 
-async function refreshStaff() {
+export async function refreshStaff() {
   if (updating || atLogin) return
   updating = true
   try {
     const db = await api('staff',null,'&portal=' + portal)
     if (!portals[portal]?.includes(db.staff.role)) throw new Error('You do not have access to this portal.')
     active = true
-    get('tablesPanel').hidden = !['admin','waiter'].includes(portal)
-    get('inventoryPanel').hidden = portal !== 'admin'
+    document.dispatchEvent(new CustomEvent('staff-data',{detail:db}))
+    notifyNewTickets(db.orders)
     renderTables(db.tables)
     updateCatalog(db.catalog)
     get('staffMessage').textContent = ''
@@ -68,6 +107,8 @@ async function refreshStaff() {
         }))
       }
       if (order.name) card.append(el('p',order.name))
+      card.dataset.status = order.status
+      if (portal === 'kitchen') card.prepend(el('p','KOT ' + order.id.slice(-8).toUpperCase()))
       if (order.payment) card.append(el('p','Recorded by staff · ' + order.payment.method.toUpperCase()))
       const change = target => button(target === 'paid' ? 'Record payment' : statuses[target], async () => {
         const details = {}
@@ -101,6 +142,18 @@ async function refreshStaff() {
       }))
       return card
     }))
+    if (portal === 'kitchen') {
+      const cards = [...get('orders').children]
+      get('orders').classList.add('kitchen-board')
+      get('orders').replaceChildren(...['placed','accepted','preparing','ready'].map(status => {
+        const column = el('section','')
+        column.className = 'kitchen-lane'
+        const tickets = cards.filter(card => card.dataset.status === status)
+        column.append(el('h3',statuses[status] + ' · ' + tickets.length),...tickets)
+        if (!tickets.length) column.append(el('p','No tickets'))
+        return column
+      }))
+    }
     get('stock').replaceChildren(...db.inventory.map(item => {
       const card = el('article','')
       const form = el('form','')
@@ -193,7 +246,7 @@ get('refresh').onclick = refreshStaff
 if (!atLogin) {
   refreshStaff()
   setInterval(() => {
-    if (!document.hidden && !document.activeElement?.matches('input,textarea,select,button')) refreshStaff()
+    if (!document.hidden && !get('ordersPanel').hidden && !document.activeElement?.matches('input,textarea,select')) refreshStaff()
   },5000)
 }
 
@@ -208,7 +261,8 @@ function updateCatalog(items) {
 get('dishPicker').onchange = () => {
   const form = get('menuEditor')
   const dish = catalog.find(item => item.id === get('dishPicker').value)
-  for (const key of ['id','name','category','description','price','image']) form.elements.namedItem(key).value = dish?.[key] ?? ''
+  for (const key of ['id','name','category','description','price','image','prepMinutes','dietary']) form.elements.namedItem(key).value = dish?.[key] ?? ''
+  form.elements.namedItem('popular').checked = dish?.popular ?? false
   form.elements.namedItem('available').checked = dish?.available ?? true
   form.elements.namedItem('recipe').value = Object.entries(dish?.recipe ?? {}).map(([sku,quantity]) => sku + '=' + quantity).join('\n')
 }
@@ -234,7 +288,11 @@ get('menuEditor').onsubmit = event => {
     const [sku, amount] = line.split('=')
     return [sku.trim(),Number(amount)]
   }))
-  saveCatalog(event.currentTarget,{ ...data, collection:'menu', price:Number(data.price), available:data.available === 'on', recipe })
+  const details = { ...data, collection:'menu', price:Number(data.price), available:data.available === 'on', popular:data.popular === 'on', recipe }
+  if (data.prepMinutes) details.prepMinutes = Number(data.prepMinutes)
+  else delete details.prepMinutes
+  if (!data.dietary) delete details.dietary
+  saveCatalog(event.currentTarget,details)
 }
 
 get('reportForm').onsubmit = async event => {

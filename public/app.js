@@ -13,6 +13,7 @@ let diningSession
 const cartKey = 'cart:' + table
 const cart = new Map(JSON.parse(sessionStorage.getItem(cartKey) ?? '[]'))
 let menu = [], pending = false
+let offer = JSON.parse(sessionStorage.getItem('terraceCoupon') ?? 'null')
 let request = JSON.parse(sessionStorage.getItem('checkout:' + table) ?? 'null')
 const tracked = JSON.parse(sessionStorage.getItem('orderAccess') ?? '{}')
 const statuses = { placed:'Placed', accepted:'Accepted', preparing:'Preparing', ready:'Ready', served:'Served', paid:'Paid', cancelled:'Cancelled' }
@@ -35,7 +36,10 @@ function button(label, handler) {
 get(query.has('table') ? 'menu' : view ?? 'home').hidden = false
 function renderMenu() {
   const category = get('category').value
-  get('cards').replaceChildren(...menu.filter(d => (!category || category === d.category) && (d.name + ' ' + d.description).toLowerCase().includes(get('search').value.toLowerCase().trim())).map(dish => {
+  const matches = menu.filter(d => (!category || category === d.category) && (d.name + ' ' + d.description).toLowerCase().includes(get('search').value.toLowerCase().trim()))
+  get('menuCount').textContent = matches.length === 0 && menu.length ? 'No dishes match your search.' : matches.length ? matches.length + ' dishes' : ''
+  for (const control of get('categoryNav').children) control.setAttribute('aria-pressed',String(control.dataset.category === category))
+  get('cards').replaceChildren(...matches.map(dish => {
     const card = el('article','')
     card.className = 'card'
     if (dish.image) {
@@ -53,7 +57,12 @@ function renderMenu() {
     const row = el('div','')
     row.className = 'row'
     row.append(el('strong',currency(dish.price)), add)
-    card.append(el('h2',dish.name),el('p',dish.description),row)
+    const copy = el('div','')
+    copy.className = 'dish-copy'
+    copy.append(el('h2',dish.name),el('p',dish.description))
+    const details = [dish.popular ? 'Popular' : '',dish.dietary, dish.prepMinutes ? dish.prepMinutes + ' min' : ''].filter(Boolean)
+    if (details.length) copy.append(el('p',details.join(' · ')))
+    card.append(copy,row)
     return card
   }))
 }
@@ -74,9 +83,16 @@ function renderCart() {
     return row
   }))
   get('count').textContent = count || ''
-  get('total').textContent = count ? currency(total) : 'Your cart is empty.'
+  const eligible = count && diningSession && offer && offer.expiresAt > Date.now() && offer.session !== diningSession && total >= offer.minimum
+  get('offerLabel').hidden = !eligible
+  if (!eligible) get('useOffer').checked = false
+  else get('offerCopy').textContent = 'Apply your ' + currency(offer.amount) + ' next-visit offer'
+  get('total').textContent = count ? currency(eligible && get('useOffer').checked ? Math.max(0,total - offer.amount) : total) : 'Your cart is empty.'
   get('checkout').hidden = !count
+  get('cartDock').hidden = !count || !(view === 'menu' || query.has('table'))
+  get('cartDock').textContent = count + (count === 1 ? ' item · ' : ' items · ') + currency(total) + ' · View order'
 }
+get('useOffer').onchange = renderCart
 get('category').onchange = renderMenu
 get('search').oninput = renderMenu
 async function loadMenu() {
@@ -85,6 +101,11 @@ async function loadMenu() {
     menu = data.menu
     const category = get('category').value
     get('category').replaceChildren(...['All dishes',...new Set(menu.map(d => d.category))].map((label,index) => new Option(label,index ? label : '')))
+    get('categoryNav').replaceChildren(...[...get('category').options].map(option => {
+      const control = button(option.text,() => { get('category').value = option.value; renderMenu() })
+      control.dataset.category = option.value
+      return control
+    }))
     if ([...get('category').options].some(option => option.value === category)) get('category').value = category
     for (const id of cart.keys()) if (!menu.some(dish => dish.id === id)) cart.delete(id)
     renderMenu()
@@ -107,11 +128,22 @@ async function validateTable() {
       cart.clear()
       request = null
       sessionStorage.removeItem('checkout:' + table)
+      sessionStorage.removeItem('guest:' + previous)
       if (menu.length) renderCart()
     }
     sessionStorage.setItem(sessionKey,state.session ?? 'legacy')
     diningSession = state.session
-    get('tableWelcome').textContent = 'Welcome to Tasty Terrace · ' + state.name
+    get('tableWelcome').textContent = 'Dine in · ' + state.name
+    get('cartTable').textContent = state.name
+    if (menu.length) renderCart()
+    if (state.session) {
+      const guest = JSON.parse(sessionStorage.getItem('guest:' + state.session) ?? 'null')
+      if (guest && !get('phone').value) {
+        get('phone').value = guest.phone
+        get('customer').value = guest.name
+        get('details').hidden = false
+      }
+    }
   } catch (error) {
     get('tableWelcome').textContent = error.message
     get('checkoutMessage').textContent = error.message
@@ -126,6 +158,10 @@ get('checkout').onsubmit = async event => {
   if (!table || diningSession === undefined) { get('checkoutMessage').textContent = 'Scan an open table QR to order.'; return }
   const payload = { table, token:dining.token ?? '', session:diningSession, phone:get('phone').value, name:get('customer').value.trim(), note:get('note').value.trim(), lines:Object.fromEntries([...cart].sort()) }
   payload.total = [...cart].reduce((sum, [id, qty]) => sum + menu.find(dish => dish.id === id).price * qty, 0)
+  if (get('useOffer').checked && offer && !get('offerLabel').hidden) {
+    payload.coupon = { id:offer.id, access:offer.access }
+    payload.payable = Math.max(0,payload.total - offer.amount)
+  }
   const signature = JSON.stringify(payload)
   if (request?.signature !== signature) {
     request = { signature, id:crypto.randomUUID() }
@@ -137,6 +173,12 @@ get('checkout').onsubmit = async event => {
   get('checkoutMessage').textContent = 'Sending your order…'
   try {
     const { id, access } = await api('place',{...payload, request:request.id})
+    if (diningSession) sessionStorage.setItem('guest:' + diningSession,JSON.stringify({ phone:payload.phone, name:payload.name }))
+    if (payload.coupon) {
+      offer = null
+      sessionStorage.removeItem('terraceCoupon')
+    }
+    if (diningSession) sessionStorage.setItem('orderSession:' + id,diningSession)
     tracked[id] = access
     sessionStorage.setItem('orderAccess',JSON.stringify(tracked))
     sessionStorage.setItem('lastOrder',id)
@@ -160,6 +202,8 @@ function orderCard(order) {
     const remaining = Math.ceil((order.readyEstimate - Date.now()) / 60000)
     card.append(el('p',remaining > 0 ? 'Kitchen estimate · ' + remaining + ' min' : 'The kitchen is taking a little longer.'))
   }
+  if (order.discount) card.append(el('p','Offer applied · ' + currency(order.discount)))
+  if (order.reward) card.append(el('p',order.reward.points + ' loyalty points earned'))
   if (order.note) card.append(el('p',order.note))
   return card
 }
@@ -187,6 +231,20 @@ async function refreshTracking() {
         control.disabled = !!order.requests?.[kind]?.open
         ticket.append(control)
       }
+    }
+    if (order.reward?.coupon && tracked[id]) {
+      const claim = button(offer?.id === id ? 'Offer saved for a future visit' : 'Save next-visit offer',async () => {
+        claim.disabled = true
+        try {
+          const result = await api('claimCoupon',{ id },'',tracked[id])
+          offer = { ...result, session:sessionStorage.getItem('orderSession:' + id) }
+          sessionStorage.setItem('terraceCoupon',JSON.stringify(offer))
+          get('serviceMessage').textContent = currency(offer.amount) + ' saved for a future visit. Minimum order ' + currency(offer.minimum) + '.'
+          await refreshTracking()
+        } catch (error) { get('serviceMessage').textContent = error.message; claim.disabled = false }
+      })
+      claim.disabled = offer?.id === id
+      ticket.append(claim)
     }
     get('tracking').replaceChildren(ticket)
     get('feedback').hidden = !(tracked[id] && ['served','paid'].includes(order.status) && !order.feedbackReceived)

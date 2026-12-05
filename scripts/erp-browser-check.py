@@ -1,0 +1,128 @@
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+from urllib.parse import urlparse
+import re
+import os
+import secrets
+
+base=os.environ.get('TASTY_QA_URL','http://localhost:3092').rstrip('/')
+output=Path(os.environ.get('DEMO_OUTPUT_DIR','demo-output'))
+qr=(output/'table-14-url.txt').read_text().strip()
+password=os.environ['TASTY_QA_PASSWORD']
+guest_name='Staging Guest ' + secrets.token_hex(3)
+guest_number='987' + str(secrets.randbelow(10000000)).zfill(7)
+with sync_playwright() as p:
+    browser=p.chromium.launch(channel='msedge')
+    errors=[]
+    def open_page(width=1280):
+        context=browser.new_context(viewport={'width':width,'height':1000})
+        page=context.new_page()
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.route('https://**/*',lambda route:route.abort())
+        return context,page
+    def login(page, role, route):
+        page.goto(base+route,wait_until='domcontentloaded')
+        page.wait_for_url('**/admin/login')
+        page.locator('#username').fill('demo-'+role)
+        page.locator('#key').fill(password)
+        page.get_by_role('button',name='Sign in').click()
+        page.wait_for_url('**'+route)
+        page.locator('#logout').wait_for()
+    admin_ctx,admin=open_page()
+    kitchen_ctx,kitchen=open_page()
+    waiter_ctx,waiter=open_page()
+    cashier_ctx,cashier=open_page()
+    guest_ctx,guest=open_page(390)
+    login(admin,'owner','/admin')
+    login(kitchen,'kitchen','/kitchen')
+    login(waiter,'waiter','/waiter')
+    login(cashier,'cashier','/cashier')
+    admin.locator('#overviewMetrics').get_by_text('Recorded sales',exact=True).wait_for()
+    guest.goto(qr,wait_until='domcontentloaded')
+    guest.get_by_text('Dine in · Table 14').wait_for()
+    guest.locator('#cards .card').first.wait_for()
+    assert guest.locator('#cards .card').count() >= 100
+    for label,page in [('guest-menu',guest),('admin-overview',admin),('kitchen',kitchen),('cashier',cashier),('waiter',waiter)]:
+        for width in [390,768,1280,1920]:
+            page.set_viewport_size({'width':width,'height':1000})
+            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth+1'),(label,width)
+            page.screenshot(path=output/(label+'-'+str(width)+'.png'))
+    guest.set_viewport_size({'width':390,'height':844})
+    stock=lambda: next(x for x in admin_ctx.request.get(base+'/api?action=staff').json()['inventory'] if x['id']=='paneer')
+    before=stock()
+    guest.locator('#search').fill('Paneer Tikka')
+    guest.locator('.card').filter(has=guest.get_by_role('heading',name='Paneer Tikka',exact=True)).get_by_role('button',name='Add',exact=True).click()
+    guest.locator('#cartDock').click()
+    guest.get_by_text('Table 14',exact=True).wait_for()
+    guest.locator('#phone').fill(guest_number)
+    guest.locator('#customer').fill(guest_name)
+    guest.get_by_role('button',name='Place order').click()
+    guest.wait_for_url('**/order/*')
+    id=urlparse(guest.url).path.split('/')[-1]
+    guest.locator('#tracking').get_by_text('Placed',exact=True).wait_for()
+    ticket=kitchen.locator('#orders article').filter(has_text='KOT '+id[-8:].upper())
+    ticket.get_by_role('button',name='Accepted',exact=True).click()
+    guest.locator('#tracking').get_by_text('Accepted',exact=True).wait_for()
+    kitchen.once('dialog',lambda dialog:dialog.accept('15'))
+    ticket.get_by_role('button',name='Set preparation estimate').click()
+    guest.get_by_text('Kitchen estimate',exact=False).wait_for()
+    ticket.get_by_role('button',name='Preparing',exact=True).click()
+    guest.locator('#tracking').get_by_text('Preparing',exact=True).wait_for()
+    assert stock()['quantity'] == before['quantity'] - 150
+    guest.get_by_role('link',name='Play while you wait').click()
+    guest.get_by_role('button',name='Rock',exact=True).click()
+    guest.locator('#round').get_by_text(re.compile('Score')).wait_for()
+    guest.locator('#gameStatus a').click()
+    ticket.get_by_role('button',name='Ready',exact=True).click()
+    guest.locator('#tracking').get_by_text('Ready',exact=True).wait_for()
+    wt=waiter.locator('#orders article').filter(has_text='Table 14').filter(has_text='Paneer Tikka').filter(has=waiter.get_by_role('button',name='Served',exact=True))
+    wt.first.get_by_role('button',name='Served',exact=True).click()
+    guest.locator('#tracking').get_by_text('Served',exact=True).wait_for()
+    guest.get_by_role('button',name='Request bill').click()
+    live=cashier.locator('#orders article').filter(has_text=guest_name)
+    live.get_by_text('Bill requested').wait_for()
+    cashier.once('dialog',lambda dialog:dialog.accept('upi'))
+    live.get_by_role('button',name='Record payment').click()
+    guest.locator('#tracking').get_by_text('Paid',exact=True).wait_for()
+    guest.get_by_role('button',name='Save next-visit offer').click()
+    guest.locator('#serviceMessage').get_by_text('saved for a future visit',exact=False).wait_for()
+    guest.locator('#feedback [name=food]').fill('5')
+    guest.locator('#feedback [name=service]').fill('4')
+    guest.locator('#feedback [name=overall]').fill('5')
+    guest.get_by_role('button',name='Send feedback').click()
+    guest.get_by_text('Thank you for your feedback.').wait_for()
+    admin.get_by_role('button',name='Customers',exact=True).click()
+    admin.locator('#customerSearch input').fill(guest_name)
+    admin.locator('#customerSearch').get_by_role('button',name='Search',exact=True).click()
+    admin.get_by_role('button',name='View profile').click()
+    admin.locator('#customerDetail').get_by_text('Lifetime spending').wait_for()
+    assert '279' in admin.locator('#customerDetail').inner_text()
+    stranger_ctx,stranger=open_page(390)
+    stranger.goto(guest.url,wait_until='domcontentloaded')
+    stranger.locator('#tracking').get_by_text('Order not found.').wait_for()
+    api_customer=admin_ctx.request.get(base+'/api?action=customers',params={'search':guest_name}).json()['customers'][0]
+    crm=admin_ctx.request.get(base+'/api?action=customer&id='+api_customer['id']).json()
+    assert crm['spend'] == 27900 and crm['visits'] == 1
+    assert kitchen_ctx.request.get(base+'/api?action=overview').status == 403
+    assert guest_ctx.request.get(base+'/api?action=staff').status == 401
+    coupon=guest.evaluate("JSON.parse(sessionStorage.getItem('terraceCoupon'))")
+    tab=admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'create'})
+    if tab.status == 409:
+        tab=admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'rotate'})
+    assert tab.ok
+    scan=urlparse(tab.json()['url'])
+    assert admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'open'}).ok
+    guest.goto(base+scan.path+'?'+scan.query,wait_until='domcontentloaded')
+    guest.get_by_text('Dine in · Table 26').wait_for()
+    guest.locator('#search').fill('Paneer Tikka')
+    guest.locator('.card').filter(has=guest.get_by_role('heading',name='Paneer Tikka',exact=True)).get_by_role('button',name='Add',exact=True).click()
+    guest.locator('#cartDock').click()
+    guest.locator('#offerLabel input').check()
+    guest.locator('#phone').fill(guest_number)
+    guest.locator('#customer').fill(guest_name)
+    guest.get_by_role('button',name='Place order').click()
+    guest.wait_for_url('**/order/*')
+    guest.get_by_text('Offer applied',exact=False).wait_for()
+    assert guest.evaluate("JSON.parse(sessionStorage.getItem('terraceCoupon'))") is None
+    assert not errors,errors
+print('Browser checks passed with 5 independent role sessions, 20 responsive screenshots, and Table 14 checkout to recorded payment.')
