@@ -1,6 +1,7 @@
 .guest{background:#f8f4eb;color:#24322b}
 .guest header{background:#fefbf4}
 .guest main{max-width:1040px;padding-bottom:88px}
+.guest main a:not(.primary){color:#24513b;text-underline-offset:.2em}
 .guest .hero{background-image:url('/terrace-food-hero.png');background-position:center;border-radius:12px}
 .guest #menu h1,.guest #cart h1,.guest #track h1,.guest #games h1{font-size:clamp(2.2rem,5vw,3.5rem);line-height:1}
 .guest #tableWelcome{letter-spacing:.045em;margin:0 0 13px}

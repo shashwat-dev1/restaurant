@@ -19,8 +19,14 @@ function selectPanel(panel) {
   activePanel = panel
   for (const [name,id] of Object.entries(panels)) get(id).hidden = name !== panel
   for (const control of get('workspaceNav').children) {
-    if (control.dataset.panel === panel) control.setAttribute('aria-current','page')
-    else control.removeAttribute('aria-current')
+    if (control.dataset.panel !== panel) { control.removeAttribute('aria-current'); continue }
+    control.setAttribute('aria-current','page')
+    const navigation = control.parentElement
+    if (navigation.scrollWidth > navigation.clientWidth) {
+      const viewport = navigation.getBoundingClientRect()
+      const selected = control.getBoundingClientRect()
+      navigation.scrollLeft += selected.left - viewport.left - (viewport.width - selected.width) / 2
+    }
   }
   if (panel === 'orders' || panel === 'tables' || panel === 'menu') refreshStaff()
   actions[panel]?.()
