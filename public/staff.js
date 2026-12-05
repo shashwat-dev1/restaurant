@@ -258,3 +258,29 @@ get('reportForm').onsubmit = async event => {
     }))
   } catch (error) { output.textContent = error.message }
 }
+
+if (atLogin) {
+  const picker = get('demoPortal')
+  const fileInput = get('demoFile')
+  const destination = sessionStorage.getItem('staffDestination')?.slice(1)
+  if (Object.hasOwn(portals,destination)) picker.value = destination
+  get('demoFill').onclick = () => fileInput.click()
+  fileInput.onchange = async () => {
+    const file = fileInput.files[0]
+    fileInput.value = ''
+    if (!file) return
+    const selected = picker.value
+    try {
+      if (file.size > 16000) throw new Error('Choose the Tasty Terrace demo login file.')
+      const data = (await file.text()).replaceAll('\r\n','\n')
+      const account = data.split(/\n\s*\n/).find(block => block.startsWith(selected + '\n'))
+      const username = /^Username: (demo-[a-z]+)$/m.exec(account ?? '')?.[1]
+      const password = /^Password: ([A-Za-z0-9_-]+)$/m.exec(account ?? '')?.[1]
+      if (username !== 'demo-' + selected || !password) throw new Error('This file is missing the selected demo account.')
+      get('username').value = username
+      get('key').value = password
+      sessionStorage.setItem('staffDestination','/' + selected)
+      get('staffMessage').textContent = 'Demo login filled. Select Sign in to continue.'
+    } catch (error) { get('staffMessage').textContent = error.message }
+  }
+}
