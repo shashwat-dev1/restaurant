@@ -2,6 +2,7 @@
   "rewrites": [
     {"source":"/api","destination":"/api/index"},
     {"source":"/:portal(admin|kitchen|cashier|waiter)","destination":"/staff.html"},
+    {"source":"/demo","destination":"/demo.html"},
     {"source":"/admin/login","destination":"/staff.html"},
     {"source":"/:view(menu|cart|games)","destination":"/index.html"},
     {"source":"/order/:id","destination":"/index.html"}
