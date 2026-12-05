@@ -1,17 +1,25 @@
 const get = id => document.getElementById(id)
 const el = (tag, value) => Object.assign(document.createElement(tag), { textContent:value })
 const currency = amount => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(amount / 100)
-const table = new URLSearchParams(location.search).get('table') ?? ''
-const cart = new Map()
-let menu = [], staffKey = '', lookupGeneration = 0, pending = false
+const query = new URLSearchParams(location.search)
+const view = location.pathname.startsWith('/order/') ? 'track' : ({'/':'home','/menu':'menu','/cart':'cart','/games':'games'})[location.pathname]
+if (query.has('table')) {
+  sessionStorage.setItem('dining',JSON.stringify({table:query.get('table'),token:query.get('token') ?? ''}))
+  history.replaceState(null,'','/menu')
+}
+const dining = JSON.parse(sessionStorage.getItem('dining') ?? '{}')
+const table = dining.table ?? ''
+let diningSession
+const cartKey = 'cart:' + table
+const cart = new Map(JSON.parse(sessionStorage.getItem(cartKey) ?? '[]'))
+let menu = [], pending = false
 let request = JSON.parse(sessionStorage.getItem('checkout:' + table) ?? 'null')
-const tracked = new Set(JSON.parse(localStorage.getItem('orders:' + table) ?? '[]'))
+const tracked = JSON.parse(sessionStorage.getItem('orderAccess') ?? '{}')
 const statuses = { placed:'Placed', accepted:'Accepted', preparing:'Preparing', ready:'Ready', served:'Served', paid:'Paid', cancelled:'Cancelled' }
-const next = { placed:'accepted', accepted:'preparing', preparing:'ready', ready:'served', served:'paid' }
-async function api(action, body, extra = '') {
+async function api(action, body, extra = '', access) {
   const res = await fetch('/api?action=' + action + extra, {
     method:body ? 'POST' : 'GET',
-    headers:{ 'Content-Type':'application/json', ...(staffKey && ['staff','advance','adjust'].includes(action) ? { Authorization:'Bearer ' + staffKey } : {}) },
+    headers:{ 'Content-Type':'application/json', ...(access ? { Authorization:'Bearer ' + access } : {}) },
     body:body ? JSON.stringify(body) : undefined
   })
   const data = await res.json()
@@ -24,15 +32,10 @@ function button(label, handler) {
   b.onclick = handler
   return b
 }
-function show(view) {
-  for (const name of ['menu','cart','games','staff']) get(name).hidden = view !== name
-  if (view === 'cart') refreshTracking()
-  scrollTo(0,0)
-}
-document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => show(b.dataset.view))
+get(query.has('table') ? 'menu' : view ?? 'home').hidden = false
 function renderMenu() {
   const category = get('category').value
-  get('cards').replaceChildren(...menu.filter(d => !category || category === d.category).map(dish => {
+  get('cards').replaceChildren(...menu.filter(d => (!category || category === d.category) && (d.name + ' ' + d.description).toLowerCase().includes(get('search').value.toLowerCase().trim())).map(dish => {
     const card = el('article','')
     card.className = 'card'
     if (dish.image) {
@@ -55,6 +58,7 @@ function renderMenu() {
   }))
 }
 function renderCart() {
+  sessionStorage.setItem(cartKey,JSON.stringify([...cart]))
   let total = 0, count = 0
   get('basket').replaceChildren(...Array.from(cart, ([id, qty]) => {
     const dish = menu.find(item => item.id === id)
@@ -74,12 +78,18 @@ function renderCart() {
   get('checkout').hidden = !count
 }
 get('category').onchange = renderMenu
+get('search').oninput = renderMenu
 async function loadMenu() {
   try {
     const data = await api('menu')
     menu = data.menu
+    const category = get('category').value
     get('category').replaceChildren(...['All dishes',...new Set(menu.map(d => d.category))].map((label,index) => new Option(label,index ? label : '')))
+    if ([...get('category').options].some(option => option.value === category)) get('category').value = category
+    for (const id of cart.keys()) if (!menu.some(dish => dish.id === id)) cart.delete(id)
     renderMenu()
+    renderCart()
+    get('social').replaceChildren()
     for (const [id,label] of Object.entries({INSTAGRAM:'Instagram', FACEBOOK:'Facebook', YOUTUBE:'YouTube', GOOGLE_REVIEW:'Review us on Google'})) {
       if (!data.links[id]?.startsWith('https://')) continue
       get('social').append(Object.assign(el('a',label),{href:data.links[id],target:'_blank',rel:'noopener noreferrer'}))
@@ -87,29 +97,34 @@ async function loadMenu() {
     get('menuMessage').textContent = menu.length ? '' : 'The menu is being prepared.'
   } catch (error) { get('menuMessage').textContent = error.message }
 }
-get('phone').oninput = async () => {
-  const generation = ++lookupGeneration
-  get('details').hidden = true
-  get('checkoutMessage').textContent = ''
-  const phone = get('phone').value
-  if (!/^[6-9][0-9]{9}$/.test(phone)) return
-  get('checkoutMessage').textContent = 'Looking up your name…'
+async function validateTable() {
+  if (!table) return
   try {
-    const { name } = await api('lookup',{ phone, table })
-    if (generation !== lookupGeneration) return
-    get('customer').value = name ?? ''
-    get('customer').readOnly = !!name
-    get('details').hidden = false
-    get('checkoutMessage').textContent = ''
-    if (!name) get('customer').focus()
+    const state = await api('table',null,'&' + new URLSearchParams(dining))
+    const sessionKey = 'session:' + table
+    const previous = sessionStorage.getItem(sessionKey)
+    if (previous && previous !== (state.session ?? 'legacy')) {
+      cart.clear()
+      request = null
+      sessionStorage.removeItem('checkout:' + table)
+      if (menu.length) renderCart()
+    }
+    sessionStorage.setItem(sessionKey,state.session ?? 'legacy')
+    diningSession = state.session
+    get('tableWelcome').textContent = 'Welcome to Tasty Terrace · ' + state.name
   } catch (error) {
-    if (generation === lookupGeneration) get('checkoutMessage').textContent = error.message
+    get('tableWelcome').textContent = error.message
+    get('checkoutMessage').textContent = error.message
   }
+}
+get('phone').oninput = () => {
+  get('details').hidden = !/^[6-9][0-9]{9}$/.test(get('phone').value)
 }
 get('checkout').onsubmit = async event => {
   event.preventDefault()
   if (pending || get('details').hidden || !cart.size) return
-  const payload = { table, phone:get('phone').value, name:get('customer').value.trim(), note:get('note').value.trim(), lines:Object.fromEntries([...cart].sort()) }
+  if (!table || diningSession === undefined) { get('checkoutMessage').textContent = 'Scan an open table QR to order.'; return }
+  const payload = { table, token:dining.token ?? '', session:diningSession, phone:get('phone').value, name:get('customer').value.trim(), note:get('note').value.trim(), lines:Object.fromEntries([...cart].sort()) }
   payload.total = [...cart].reduce((sum, [id, qty]) => sum + menu.find(dish => dish.id === id).price * qty, 0)
   const signature = JSON.stringify(payload)
   if (request?.signature !== signature) {
@@ -121,9 +136,10 @@ get('checkout').onsubmit = async event => {
   submit.disabled = true
   get('checkoutMessage').textContent = 'Sending your order…'
   try {
-    const { id } = await api('place',{...payload, request:request.id})
-    tracked.add(id)
-    localStorage.setItem('orders:' + table,JSON.stringify([...tracked]))
+    const { id, access } = await api('place',{...payload, request:request.id})
+    tracked[id] = access
+    sessionStorage.setItem('orderAccess',JSON.stringify(tracked))
+    sessionStorage.setItem('lastOrder',id)
     sessionStorage.removeItem('checkout:' + table)
     request = null
     for (const [dish, qty] of Object.entries(payload.lines)) {
@@ -133,76 +149,56 @@ get('checkout').onsubmit = async event => {
     }
     get('checkoutMessage').textContent = 'Order sent to the kitchen.'
     renderCart()
-    await refreshTracking()
+    location.assign('/order/' + encodeURIComponent(id))
   } catch (error) { get('checkoutMessage').textContent = error.message }
   finally { pending = false; submit.disabled = false }
 }
 function orderCard(order) {
   const card = el('article','')
   card.append(el('h2',order.table),el('strong',statuses[order.status]),el('p',order.items.map(item => item.quantity + ' × ' + item.name).join(', ')),el('p',currency(order.total)))
+  if (order.readyEstimate && ['placed','accepted','preparing'].includes(order.status)) {
+    const remaining = Math.ceil((order.readyEstimate - Date.now()) / 60000)
+    card.append(el('p',remaining > 0 ? 'Kitchen estimate · ' + remaining + ' min' : 'The kitchen is taking a little longer.'))
+  }
   if (order.note) card.append(el('p',order.note))
   return card
 }
 let tracking = false
 async function refreshTracking() {
-  if (tracking || !tracked.size) return
+  const id = view === 'track' ? location.pathname.split('/').pop() : sessionStorage.getItem('lastOrder')
+  if (tracking || !id || !['track','games'].includes(view)) return
   tracking = true
   try {
-    const rows = await Promise.all([...tracked].reverse().map(id => api('track',null,'&id=' + encodeURIComponent(id))))
-    get('tracking').replaceChildren(...rows.map(orderCard))
+    const order = await api('track',null,'&id=' + encodeURIComponent(id),tracked[id])
+    const ticket = orderCard(order)
+    ticket.append(el('p','Order ' + order.id.slice(0,8).toUpperCase()))
+    const timeline = el('ol','')
+    timeline.className = 'timeline'
+    for (const event of order.events) timeline.append(el('li',statuses[event.status] + ' · ' + new Date(event.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})))
+    ticket.append(timeline)
+    if (tracked[id] && !['paid','cancelled'].includes(order.status)) {
+      for (const [kind,label] of Object.entries({waiter:'Call waiter',water:'Request water',cutlery:'Request cutlery',bill:'Request bill'})) {
+        if (kind === 'bill' && order.status !== 'served') continue
+        const control = button(order.requests?.[kind]?.open ? label + ' · Sent' : label,async () => {
+          control.disabled = true
+          try { await api('requestService',{ id,kind },'',tracked[id]); await refreshTracking() }
+          catch (error) { get('serviceMessage').textContent = error.message; control.disabled = false }
+        })
+        control.disabled = !!order.requests?.[kind]?.open
+        ticket.append(control)
+      }
+    }
+    get('tracking').replaceChildren(ticket)
+    get('feedback').hidden = !(tracked[id] && ['served','paid'].includes(order.status) && !order.feedbackReceived)
+    if (order.feedbackReceived && view === 'track') get('feedbackMessage').textContent = 'Thank you for your feedback.'
+    const link = el('a', order.table + ' · ' + statuses[order.status])
+    link.href = '/order/' + encodeURIComponent(id)
+    get('gameStatus').replaceChildren(link)
   } catch (error) { get('tracking').textContent = error.message }
   finally { tracking = false }
 }
-async function refreshStaff() {
-  try {
-    const db = await api('staff')
-    get('staffMessage').textContent = ''
-    get('desk').hidden = false
-    get('orders').replaceChildren(...db.orders.map(order => {
-      const card = orderCard(order)
-      card.append(el('p',order.name))
-      const change = target => button(target === 'paid' ? 'Record payment' : statuses[target], async () => {
-        try { await api('advance',{ id:order.id, from:order.status, to:target }); await refreshStaff() }
-        catch (error) { get('staffMessage').textContent = error.message }
-      })
-      if (next[order.status]) card.append(change(next[order.status]))
-      if (['placed','accepted','preparing','ready'].includes(order.status)) card.append(change('cancelled'))
-      return card
-    }))
-    get('stock').replaceChildren(...db.inventory.map(item => {
-      const card = el('article','')
-      const form = el('form','')
-      const delta = Object.assign(el('input',''),{ type:'number',step:'1',required:true,placeholder:'Quantity change' })
-      const reason = Object.assign(el('input',''),{ required:true,maxLength:100,placeholder:'Reason' })
-      delta.setAttribute('aria-label','Quantity change')
-      reason.setAttribute('aria-label','Reason')
-      const submit = el('button','Adjust stock')
-      let last
-      form.append(delta,reason,submit)
-      form.onsubmit = async event => {
-        event.preventDefault()
-        const data = { id:item.id,delta:Number(delta.value),reason:reason.value }
-        const signature = JSON.stringify(data)
-        if (last?.signature !== signature) last = { signature,id:crypto.randomUUID() }
-        submit.disabled = true
-        try { await api('adjust',{...data,request:last.id}); await refreshStaff() }
-        catch (error) { get('staffMessage').textContent = error.message }
-        finally { submit.disabled = false }
-      }
-      const level = el('strong',item.quantity + ' ' + item.unit + (item.quantity <= item.low ? ' · Low stock' : ''))
-      if (item.quantity <= item.low) level.className = 'low'
-      card.append(el('h2',item.name),level,form)
-      return card
-    }))
-    get('movements').replaceChildren(...db.movements.map(move => el('li',new Date(move.at).toLocaleString() + ' · ' + move.sku + ' · ' + (move.delta > 0 ? '+' : '') + move.delta + ' · ' + move.reason)))
-  } catch (error) {
-    get('desk').hidden = true
-    get('staffMessage').textContent = error.message
-  }
-}
-get('staffForm').onsubmit = event => { event.preventDefault(); staffKey = get('key').value; get('key').value = ''; refreshStaff() }
-get('refresh').onclick = refreshStaff
-setInterval(() => { if (!get('cart').hidden) refreshTracking() },5000)
+setInterval(refreshTracking,5000)
+refreshTracking()
 
 function tic() {
   const board = Array(9).fill('')
@@ -270,5 +266,65 @@ get('newTic').onclick = tic
 get('newMemory').onclick = memory
 tic()
 memory()
-renderCart()
-loadMenu()
+validateTable()
+if (['home','menu','cart'].includes(view) || query.has('table')) loadMenu()
+if (view === 'menu') setInterval(loadMenu,30000)
+
+const moves = ['Rock','Paper','Scissors']
+let wins = 0
+let losses = 0
+get('rps').replaceChildren(...moves.map((move,index) => button(move,() => {
+  const other = Math.floor(Math.random() * moves.length)
+  const outcome = (index - other + moves.length) % moves.length
+  if (outcome === 1) wins++
+  if (outcome === 2) losses++
+  get('round').textContent = 'Table played ' + moves[other] + '. ' + ['Draw.','You win.','Table wins.'][outcome] + ' Score ' + wins + '–' + losses
+})))
+const quiz = [
+  ['Which cheese is traditionally made by curdling milk with lemon juice in Indian kitchens?','Paneer','Cheddar','Brie'],
+  ['Which spice gives many dals their golden colour?','Turmeric','Clove','Cumin'],
+  ['Which grain is used to make a risotto?','Rice','Wheat','Rye'],
+  ['What is the main fruit in an aam panna?','Raw mango','Orange','Pineapple']
+]
+let question = 0
+function showQuestion() {
+  const [prompt,correct,...choices] = quiz[question]
+  const options = [...choices]
+  options.splice(question % 3,0,correct)
+  get('question').textContent = prompt
+  get('quizResult').textContent = ''
+  get('answers').replaceChildren(...options.map(option => button(option,() => {
+    get('quizResult').textContent = option === correct ? 'Correct!' : 'Answer: ' + correct
+    for (const control of get('answers').children) control.disabled = true
+  })))
+}
+get('nextQuestion').onclick = () => { question = (question + 1) % quiz.length; showQuestion() }
+showQuestion()
+const words = [['PENEAR','paneer'],['MOSASA','samosa'],['RAYBINI','biryani'],['MNUCI','cumin']]
+let word = 0
+function showWord() {
+  get('scramble').textContent = words[word][0]
+  get('guess').value = ''
+  get('wordResult').textContent = ''
+}
+get('nextWord').onclick = () => { word = (word + 1) % words.length; showWord() }
+get('wordForm').onsubmit = event => {
+  event.preventDefault()
+  get('wordResult').textContent = get('guess').value.trim().toLowerCase() === words[word][1] ? 'Correct!' : 'Try again.'
+}
+showWord()
+
+get('feedback').onsubmit = async event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  const id = location.pathname.split('/').pop()
+  const fields = Object.fromEntries(new FormData(form))
+  const submit = form.querySelector('button')
+  submit.disabled = true
+  try {
+    await api('feedback',{ ...fields,id,food:Number(fields.food),service:Number(fields.service),overall:Number(fields.overall) },'',tracked[id])
+    form.hidden = true
+    get('feedbackMessage').textContent = 'Thank you for your feedback.'
+  } catch (error) { get('feedbackMessage').textContent = error.message }
+  finally { submit.disabled = false }
+}

@@ -1,7 +1,9 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomUUID, randomBytes, timingSafeEqual } from 'node:crypto'
 import { initializeApp, cert, getApps } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
+import QRCode from 'qrcode'
 import { validPhone, validKey, nextStatus, fail, makeOrder } from '../domain.js'
+import { login, logout, staffFor } from '../staff-auth.js'
 
 function database() {
   if (!getApps().length) {
@@ -20,26 +22,16 @@ function profileId(phone) {
   return createHmac('sha256', secret).update(phone).digest('hex')
 }
 
-async function lookup(db, body, req) {
-  const id = profileId(body.phone)
-  await tableFor(db, body.table)
-  const ip = req.headers['x-real-ip'] ?? req.socket.remoteAddress ?? 'unknown'
-  const minute = Math.floor(Date.now() / 60000)
-  const limit = db.doc('lookupLimits/' + hash(ip + ':' + minute))
-  return db.runTransaction(async tx => {
-    const [attempts, profile] = await tx.getAll(limit, db.doc('customers/' + id))
-    const count = attempts.data()?.count ?? 0
-    if (count >= 12) fail('Too many lookups. Try again in a minute.', 429)
-    tx.set(limit, { count:count + 1, expiresAt:new Date((minute + 2) * 60000) })
-    return { name:profile.data()?.name ?? null }
-  })
+function checkTable(doc, token) {
+  const table = doc.data()
+  if (!table?.active) fail('This table is unavailable.', 409)
+  if (table.tokenHash && (!token || !equal(table.tokenHash, hash(token)))) fail('This table QR code is invalid.', 403)
+  if (table.tokenHash && (!table.sessionId || table.sessionUntil <= Date.now())) fail('Ask your waiter to open this table.', 409)
+  return table
 }
 
-async function tableFor(db, token) {
-  if (!validKey(token)) fail('Scan the QR code on your table to continue.')
-  const table = (await db.doc('tables/' + token).get()).data()
-  if (!table?.active) fail('This table is unavailable.', 409)
-  return table
+function orderAccess(id, fingerprint) {
+  return createHmac('sha256', process.env.PROFILE_SECRET).update('tracking:' + id + ':' + fingerprint).digest('hex')
 }
 
 async function place(db, body) {
@@ -52,54 +44,71 @@ async function place(db, body) {
       !lines || Array.isArray(lines) || typeof lines !== 'object') fail('Check your checkout details.')
   const entries = Object.entries(lines).sort(([a],[b]) => a.localeCompare(b))
   if (!entries.length || entries.length > 25 || entries.some(([id, qty]) => !validKey(id) || !Number.isInteger(qty) || qty < 1 || qty > 20)) fail('Check the quantities in your cart.')
-  const fingerprint = hash(JSON.stringify([body.table, customerId, name, note, body.total, entries]))
+  const fingerprint = hash(JSON.stringify([body.table, body.session ?? null, body.token ?? '', customerId, name, note, body.total, entries]))
+  const legacyFingerprint = hash(JSON.stringify([body.table, customerId, name, note, body.total, entries]))
   const orderRef = db.doc('orders/' + body.request)
   const profileRef = db.doc('customers/' + customerId)
   return db.runTransaction(async tx => {
     const prior = (await tx.get(orderRef)).data()
     if (prior) {
-      if (prior.fingerprint !== fingerprint) fail('This checkout was already submitted with different details.', 409)
-      return { id:orderRef.id }
+      if (prior.fingerprint !== fingerprint && (prior.protectedTracking || prior.fingerprint !== legacyFingerprint)) fail('This checkout was already submitted with different details.', 409)
+      return { id:orderRef.id, access:orderAccess(orderRef.id, prior.fingerprint) }
     }
     const [table, customer, ...menu] = await tx.getAll(db.doc('tables/' + body.table), profileRef, ...entries.map(([id]) => db.doc('menu/' + id)))
-    if (!table.data()?.active) fail('This table is unavailable.', 409)
+    const dining = checkTable(table, typeof body.token === 'string' ? body.token : '')
+    if (dining.tokenHash && dining.sessionId !== body.session) fail('Your dining session changed. Scan the table QR again.', 409)
     const order = makeOrder(Object.fromEntries(entries), Object.fromEntries(menu.map(doc => [doc.id, doc.data()])))
     if (order.total !== body.total) fail('Menu prices changed. Refresh the menu before ordering.', 409)
     const stockRefs = Object.keys(order.ingredients).map(id => db.doc('inventory/' + id))
     const stock = stockRefs.length ? await tx.getAll(...stockRefs) : []
     for (const doc of stock) {
       const amount = order.ingredients[doc.id]
-      if (!doc.exists || doc.data().quantity < amount) fail('A dish has sold out. Refresh the menu.', 409)
-      tx.update(doc.ref, { quantity:doc.data().quantity - amount })
-      tx.create(db.doc('stockMovements/' + randomUUID()), { sku:doc.id, delta:-amount, orderId:orderRef.id, reason:'order', at:Date.now() })
+      const reserved = doc.get('reserved') ?? 0
+      if (!doc.exists || doc.get('quantity') - reserved < amount) fail('A dish has sold out. Refresh the menu.', 409)
+      tx.update(doc.ref, { reserved:reserved + amount })
+      tx.create(db.collection('stockMovements').doc(), { sku:doc.id, delta:0, reservedDelta:amount, orderId:orderRef.id, reason:'checkout reservation', at:Date.now() })
     }
     if (!customer.exists) tx.create(profileRef, { name, phone:body.phone, createdAt:Date.now() })
-    tx.create(orderRef, { ...order, customerId, name:customer.data()?.name ?? name, note, table:table.data().name, fingerprint, status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now() }] })
-    return { id:orderRef.id }
+    tx.create(orderRef, { ...order, customerId, name, note, table:dining.name, tableId:table.id, sessionId:dining.sessionId ?? null, fingerprint, protectedTracking:true, stockState:'reserved', status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now() }] })
+    return { id:orderRef.id, access:orderAccess(orderRef.id, fingerprint) }
   })
 }
 
-async function advance(db, body) {
+const operationalRoles = ['owner', 'manager']
+const roleTransitions = { kitchen:['accepted','preparing','ready','cancelled'], waiter:['served'], cashier:['paid'] }
+async function advance(db, body, staff) {
   if (!validKey(body.id) || typeof body.from !== 'string' || typeof body.to !== 'string') fail('Invalid order.')
   const ref = db.doc('orders/' + body.id)
+  if (!operationalRoles.includes(staff.role) && !roleTransitions[staff.role]?.includes(body.to)) fail('This action is outside your role.', 403)
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+  if (body.to === 'cancelled' && (!reason || reason.length > 240)) fail('Enter a cancellation reason.')
+  if (body.to === 'paid' && !['cash','upi','card'].includes(body.method)) fail('Choose the confirmed payment method.')
   return db.runTransaction(async tx => {
     const order = (await tx.get(ref)).data()
     if (!order) fail('Order not found.', 404)
     if (body.from !== order.status) fail('The order changed. Refresh and try again.', 409)
     const cancel = body.to === 'cancelled' && ['placed','accepted','preparing','ready'].includes(order.status)
+    if (cancel && staff.role === 'kitchen' && order.status === 'ready') fail('Ask a manager to cancel a ready order.', 403)
     if (!cancel && nextStatus[order.status] !== body.to) fail('That order transition is unavailable.', 409)
-    const returnStock = cancel && ['placed','accepted'].includes(order.status)
-    if (returnStock) {
+    const beforePreparation = cancel && ['placed','accepted'].includes(order.status)
+    const held = order.stockState === 'reserved'
+    const consume = held && body.to === 'preparing'
+    if (beforePreparation || consume) {
       const refs = Object.keys(order.ingredients).map(id => db.doc('inventory/' + id))
       const stock = refs.length ? await tx.getAll(...refs) : []
       for (const doc of stock) {
         if (!doc.exists) fail('An inventory item is missing.', 409)
-        const delta = order.ingredients[doc.id]
-        tx.update(doc.ref, { quantity:doc.data().quantity + delta })
-        tx.create(db.doc('stockMovements/' + randomUUID()), { sku:doc.id, delta, orderId:ref.id, reason:'cancelled before preparation', at:Date.now() })
+        const amount = order.ingredients[doc.id]
+        const reserved = doc.get('reserved') ?? 0
+        const delta = consume ? -amount : held ? 0 : amount
+        if (held && (reserved < amount || doc.get('quantity') < reserved)) fail('Stock reservations require reconciliation.',409)
+        tx.update(doc.ref, { quantity:doc.get('quantity') + delta, ...(held ? { reserved:reserved - amount } : {}) })
+        tx.create(db.collection('stockMovements').doc(), { sku:doc.id, delta, reservedDelta:held ? -amount : 0, orderId:ref.id, reason:consume ? 'preparation started' : 'cancelled before preparation', at:Date.now() })
       }
     }
-    tx.update(ref, { status:body.to, events:[...order.events, { status:body.to, at:Date.now() }] })
+    const at = Date.now()
+    const event = { status:body.to, at, by:staff.username, ...(cancel ? { reason } : {}) }
+    tx.update(ref, { status:body.to, events:[...order.events, event], ...(consume ? { stockState:'consumed' } : beforePreparation && held ? { stockState:'released' } : {}), ...(body.to === 'paid' ? { payment:{ method:body.method, amount:order.total, recordedAt:at, recordedBy:staff.username } } : {}) })
     return { status:body.to }
   })
 }
@@ -117,27 +126,164 @@ async function adjust(db, body) {
     }
     if (!item.exists) fail('Ingredient not found.', 404)
     const quantity = item.data().quantity + body.delta
-    if (quantity < 0) fail('This adjustment would make stock negative.', 409)
+    if (quantity < (item.get('reserved') ?? 0)) fail('This adjustment would consume reserved stock.', 409)
     tx.update(ref, { quantity })
     tx.create(movement, { sku:ref.id, delta:body.delta, quantity, reason:body.reason, at:Date.now() })
     return { quantity }
   })
 }
 
+async function saveCatalog(db, body, staff) {
+  if (!validKey(body.id) || !['menu','inventory'].includes(body.collection)) fail('Enter a valid item code.')
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  if (!name || name.length > 100) fail('Enter an item name.')
+  const ref = db.collection(body.collection).doc(body.id)
+  await db.runTransaction(async tx => {
+    const current = await tx.get(ref)
+    let fields
+    if (body.collection === 'inventory') {
+      if (!['g','ml','unit'].includes(body.unit) || !Number.isSafeInteger(body.low) || body.low < 0) fail('Check the stock unit and minimum.')
+      if (current.exists && current.get('unit') !== body.unit) fail('Stock units cannot change after creation.',409)
+      fields = { name, unit:body.unit, low:body.low, ...(current.exists ? {} : { quantity:0 }) }
+    } else {
+      const { category, price, description, image, available, recipe } = body
+      if (typeof category !== 'string' || !category.trim() || category.length > 60 || !Number.isSafeInteger(price) || price < 0 || price > 10000000 ||
+          typeof description !== 'string' || description.length > 400 || typeof image !== 'string' || image.length > 1000 ||
+          (image && !image.startsWith('https://')) || typeof available !== 'boolean' || !recipe || typeof recipe !== 'object' || Array.isArray(recipe)) fail('Check the menu item details.')
+      const ingredients = Object.entries(recipe)
+      if (!ingredients.length || ingredients.length > 20 || ingredients.some(([id, amount]) => !validKey(id) || !Number.isSafeInteger(amount) || amount < 1 || amount > 1000000)) fail('Enter valid recipe ingredients.')
+      const stock = await tx.getAll(...ingredients.map(([id]) => db.collection('inventory').doc(id)))
+      if (stock.some(item => !item.exists)) fail('An ingredient code does not exist.')
+      fields = { name, category:category.trim(), price, description, image, available, recipe }
+    }
+    if (current.exists) tx.update(ref,fields)
+    else tx.create(ref,fields)
+    tx.create(db.collection('auditLogs').doc(), { action:'saveCatalog', item:ref.path, by:staff.username, at:Date.now() })
+  })
+  return { id:body.id }
+}
+
+async function requestService(db, req, body) {
+  if (!validKey(body.id) || !['bill','waiter','water','cutlery'].includes(body.kind)) fail('Invalid service request.')
+  const ref = db.collection('orders').doc(body.id)
+  return db.runTransaction(async tx => {
+    const order = (await tx.get(ref)).data()
+    if (!order?.protectedTracking || !equal(req.headers.authorization ?? '', 'Bearer ' + orderAccess(ref.id, order.fingerprint))) fail('Order not found.',404)
+    if (!order.sessionId || !order.tableId || ['paid','cancelled'].includes(order.status)) fail('This dining session is closed.',409)
+    const table = (await tx.get(db.collection('tables').doc(order.tableId))).data()
+    if (table?.sessionId !== order.sessionId || table.sessionUntil <= Date.now()) fail('This dining session is closed.',409)
+    if (body.kind === 'bill' && order.status !== 'served') fail('The order must be served before requesting the bill.',409)
+    const requests = { ...order.requests }
+    if (requests[body.kind]?.open) return { requested:true }
+    if (Date.now() - (requests[body.kind]?.at ?? 0) < 60000) fail('Please give our staff a moment.',429)
+    requests[body.kind] = { open:true, at:Date.now() }
+    tx.update(ref,{ requests })
+    return { requested:true }
+  })
+}
+
+async function acknowledgeService(db, body, staff) {
+  if (!validKey(body.id) || !['waiter','water','cutlery'].includes(body.kind)) fail('Invalid service request.')
+  const ref = db.collection('orders').doc(body.id)
+  await db.runTransaction(async tx => {
+    const order = (await tx.get(ref)).data()
+    if (!order?.requests?.[body.kind]?.open) return
+    tx.update(ref,{ ['requests.' + body.kind + '.open']:false })
+    tx.create(db.collection('auditLogs').doc(), { action:'acknowledgeService', orderId:ref.id, kind:body.kind, by:staff.username, at:Date.now() })
+  })
+  return { acknowledged:true }
+}
+
+async function updateEstimate(db, body, staff) {
+  if (!validKey(body.id) || !Number.isInteger(body.minutes) || body.minutes < 1 || body.minutes > 180) fail('Enter an estimate from 1 to 180 minutes.')
+  const ref = db.collection('orders').doc(body.id)
+  await db.runTransaction(async tx => {
+    const order = (await tx.get(ref)).data()
+    if (!order || !['placed','accepted','preparing'].includes(order.status)) fail('This order no longer needs a preparation estimate.',409)
+    const at = Date.now()
+    tx.update(ref,{ readyEstimate:at + body.minutes * 60000 })
+    tx.create(db.collection('auditLogs').doc(),{ action:'updateEstimate', orderId:ref.id, by:staff.username, minutes:body.minutes, at })
+  })
+  return { updated:true }
+}
+
+async function submitFeedback(db, req, body) {
+  const ratings = [body.food,body.service,body.overall]
+  if (!validKey(body.id) || ratings.some(value => !Number.isInteger(value) || value < 1 || value > 5) ||
+    typeof body.comments !== 'string' || body.comments.length > 500) fail('Enter ratings from 1 to 5.')
+  const ref = db.collection('feedback').doc(body.id)
+  await db.runTransaction(async tx => {
+    const [ticket, prior] = await tx.getAll(db.collection('orders').doc(body.id),ref)
+    const order = ticket.data()
+    if (!order?.protectedTracking || !equal(req.headers.authorization ?? '', 'Bearer ' + orderAccess(ticket.id, order.fingerprint))) fail('Order not found.',404)
+    if (!['served','paid'].includes(order.status)) fail('Feedback opens after the order is served.',409)
+    if (prior.exists) return
+    tx.create(ref,{ food:body.food, service:body.service, overall:body.overall, comments:body.comments.trim(), at:Date.now() })
+  })
+  return { received:true }
+}
+
+async function salesReport(db, query) {
+  const start = Date.parse((query.get('start') ?? '') + 'T00:00:00+05:30')
+  const end = Date.parse((query.get('end') ?? '') + 'T00:00:00+05:30') + 86400000
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 31 * 86400000) fail('Choose a date range of up to 31 days.')
+  const snapshot = await db.collection('orders').where('payment.recordedAt','>=',start).where('payment.recordedAt','<',end).orderBy('payment.recordedAt').limit(2001).get()
+  if (snapshot.size > 2000) fail('Choose a shorter date range.',422)
+  const entries = rows(snapshot).map(({id,table,total,payment}) => ({id,table,total, method:payment.method,at:payment.recordedAt}))
+  return { orders:entries, revenue:entries.reduce((sum, entry) => sum + entry.total,0) }
+}
+
 const rows = snapshot => snapshot.docs.map(doc => ({ ...doc.data(), id:doc.id }))
-const summary = ({ id, table, items, total, status, createdAt, events, note, name }) =>
-  ({ id, table, items, total, status, createdAt, events, note, name })
+const summary = ({ id, table, items, total, status, createdAt, events, note, name, payment, requests, readyEstimate }) =>
+  ({ id, table, items, total, status, createdAt, events, note, name, payment, requests, readyEstimate })
+
+async function changeTable(db, body, staff, req) {
+  if (typeof body.id !== 'string' || !/^\d{1,4}$/.test(body.id)) fail('Enter a table number from 1 to 9999.')
+  if (!Number(body.id) || String(Number(body.id)) !== body.id) fail('Enter a table number from 1 to 9999.')
+  const ref = db.doc('tables/' + body.id)
+  const action = body.operation
+  if (!['create','rotate','open','close','deactivate'].includes(action)) fail('Unknown table action.')
+  if (staff.role === 'waiter' && !['open','close'].includes(action)) fail('This action is outside your role.', 403)
+  const token = ['create','rotate'].includes(action) ? randomBytes(24).toString('hex') : null
+  const minutes = Number(process.env.DINING_SESSION_MINUTES ?? 240)
+  if (!Number.isInteger(minutes) || minutes < 15 || minutes > 720) fail('The dining session duration needs configuration.',503)
+  const result = await db.runTransaction(async tx => {
+    const existing = (await tx.get(ref)).data()
+    if (action === 'create' && existing) fail('Table already exists.', 409)
+    if (action !== 'create' && !existing) fail('Table not found.', 404)
+    if (action === 'open' && !existing.active) fail('Activate the table by generating a new QR code first.', 409)
+    if (action === 'open' && existing.sessionUntil > Date.now()) fail('This table already has an open session.', 409)
+    if (['open','close','deactivate','rotate'].includes(action) && existing?.sessionId) {
+      const orders = await tx.get(db.collection('orders').where('sessionId','==',existing.sessionId))
+      if (orders.docs.some(doc => !['paid','cancelled'].includes(doc.data().status))) fail('Settle or cancel active orders first.', 409)
+    }
+    const fields = token ? { name:'Table ' + body.id, tokenHash:hash(token), active:true, sessionId:null, sessionUntil:0 }
+      : action === 'open' ? { sessionId:randomUUID(), sessionUntil:Date.now() + minutes * 60000 }
+      : { sessionId:null, sessionUntil:0, ...(action === 'deactivate' ? { active:false } : {}) }
+    tx.set(ref, fields, { merge:true })
+    tx.create(db.collection('auditLogs').doc(), { action, table:body.id, by:staff.username, at:Date.now() })
+    return { id:body.id }
+  })
+  if (token) {
+    const hostname = process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_PROJECT_PRODUCTION_URL : process.env.VERCEL_URL
+    const origin = process.env.RESTAURANT_URL ?? (hostname ? 'https://' + hostname : 'http://' + req.headers.host)
+    const url = new URL('/menu',origin)
+    url.search = new URLSearchParams({table:body.id,token}).toString()
+    result.png = await QRCode.toDataURL(url.href,{width:1200,errorCorrectionLevel:'M'})
+    result.url = url.href
+  }
+  return result
+}
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   try {
-    const action = new URL(req.url, 'http://localhost').searchParams.get('action')
-    const method = ['menu','track','staff'].includes(action) ? 'GET' : 'POST'
+    const query = new URL(req.url, 'http://localhost').searchParams
+    const action = query.get('action')
+    const method = ['menu','track','staff','table','session','salesReport'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
-    if (['staff','advance','adjust'].includes(action)) {
-      const key = process.env.STAFF_KEY
-      if (!key || key.length < 24 || !equal(req.headers.authorization ?? '', 'Bearer ' + key)) fail('Staff access required.', 401)
-    }
+    if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
+    if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
     const db = database()
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body ?? {}
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail('Invalid request.')
@@ -145,35 +291,72 @@ export default async function handler(req, res) {
     switch (action) {
       case 'menu': {
         const [menu, inventory] = await Promise.all([db.collection('menu').get(), db.collection('inventory').get()])
-        const stock = Object.fromEntries(rows(inventory).map(item => [item.id,item.quantity]))
+        const stock = Object.fromEntries(rows(inventory).map(item => [item.id,item.quantity - (item.reserved ?? 0)]))
         result = {
           menu:rows(menu).map(({recipe, available, ...dish}) => ({ ...dish, available:available && Object.entries(recipe).every(([sku, count]) => (stock[sku] ?? 0) >= count) })),
           links:Object.fromEntries(['INSTAGRAM','FACEBOOK','YOUTUBE','GOOGLE_REVIEW'].map(key => [key, process.env[key + '_URL'] ?? '']))
         }
         break
       }
-      case 'lookup': result = await lookup(db, body, req); break
+      case 'login': result = await login(db, req, res, body); break
+      case 'logout': result = await logout(db, req, res); break
+      case 'session': result = await staffFor(db, req); break
+      case 'table': {
+        const id = query.get('table')
+        if (!validKey(id)) fail('Scan the QR code on your table to continue.')
+        const table = checkTable(await db.doc('tables/' + id).get(), query.get('token'))
+        result = { name:table.name, session:table.sessionId ?? null }
+        break
+      }
+      case 'changeTable': result = await changeTable(db, body, await staffFor(db, req, [...operationalRoles,'waiter']), req); break
+      case 'saveCatalog': result = await saveCatalog(db, body, await staffFor(db, req, operationalRoles)); break
+      case 'requestService': result = await requestService(db, req, body); break
+      case 'acknowledgeService': result = await acknowledgeService(db, body, await staffFor(db, req, [...operationalRoles,'waiter'])); break
+      case 'updateEstimate': result = await updateEstimate(db, body, await staffFor(db, req, [...operationalRoles,'kitchen'])); break
+      case 'feedback': result = await submitFeedback(db, req, body); break
+      case 'salesReport': await staffFor(db, req, operationalRoles); result = await salesReport(db, query); break
       case 'place': result = await place(db, body); break
       case 'track': {
         const id = new URL(req.url, 'http://localhost').searchParams.get('id')
         if (!validKey(id)) fail('Invalid order.')
         const order = (await db.doc('orders/' + id).get()).data()
         if (!order) fail('Order not found.', 404)
+        const access = req.headers.authorization ?? ''
+        if (order.protectedTracking && !equal(access, 'Bearer ' + orderAccess(id, order.fingerprint))) fail('Order not found.', 404)
         result = summary({ ...order, id })
+        if (order.protectedTracking && ['served','paid'].includes(order.status)) result.feedbackReceived = (await db.collection('feedback').doc(id).get()).exists
         delete result.name
+        delete result.payment
+        result.events = order.events.map(({ status, at }) => ({ status, at }))
         break
       }
       case 'staff': {
-        const [orders, inventory, movements] = await Promise.all([
-          db.collection('orders').orderBy('createdAt','desc').limit(100).get(),
-          db.collection('inventory').get(),
-          db.collection('stockMovements').orderBy('at','desc').limit(50).get()
+        const portal = query.get('portal') ?? 'admin'
+        const permissions = { admin:operationalRoles, kitchen:[...operationalRoles,'kitchen'], cashier:[...operationalRoles,'cashier'], waiter:[...operationalRoles,'waiter'] }
+        if (!Object.hasOwn(permissions,portal)) fail('Unknown portal.', 404)
+        const staff = await staffFor(db, req, permissions[portal])
+        const manage = portal === 'admin'
+        const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
+        const orderList = db.collection('orders')
+        const [orders, inventory, movements, tables, catalog] = await Promise.all([
+          statuses ? orderList.where('status','in',statuses).get() : orderList.orderBy('createdAt','desc').limit(100).get(),
+          manage ? db.collection('inventory').get() : null,
+          manage ? db.collection('stockMovements').orderBy('at','desc').limit(50).get() : null,
+          manage || portal === 'waiter' ? db.collection('tables').get() : null,
+          manage ? db.collection('menu').get() : null
         ])
-        result = { orders:rows(orders).map(summary), inventory:rows(inventory), movements:rows(movements) }
+        const queue = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['ready','served'] }[portal]
+        result = { staff, orders:rows(orders).filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
+          if (portal === 'kitchen' || portal === 'waiter') {
+            delete order.name
+            delete order.payment
+          }
+          return order
+        }), catalog:catalog ? rows(catalog) : [], inventory:inventory ? rows(inventory) : [], movements:movements ? rows(movements) : [], tables:tables ? rows(tables).map(({id,name,active,sessionUntil}) => ({id,name,active,sessionUntil})) : [] }
         break
       }
-      case 'advance': result = await advance(db, body); break
-      case 'adjust': result = await adjust(db, body); break
+      case 'advance': result = await advance(db, body, await staffFor(db, req)); break
+      case 'adjust': await staffFor(db, req, operationalRoles); result = await adjust(db, body); break
       default: fail('Not found.', 404)
     }
     res.status(200).json(result)

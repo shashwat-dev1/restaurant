@@ -1,1 +1,11 @@
-{"rewrites":[{"source":"/api","destination":"/api/index"}],"outputDirectory":"public","framework":null,"installCommand":"npm ci","regions":["bom1"]}
+{
+  "rewrites": [
+    {"source":"/api","destination":"/api/index"},
+    {"source":"/:portal(admin|kitchen|cashier|waiter)","destination":"/staff.html"},
+    {"source":"/admin/login","destination":"/staff.html"},
+    {"source":"/:view(menu|cart|games)","destination":"/index.html"},
+    {"source":"/order/:id","destination":"/index.html"}
+  ],
+  "headers":[{"source":"/(.*)","headers":[{"key":"Referrer-Policy","value":"no-referrer"},{"key":"X-Content-Type-Options","value":"nosniff"},{"key":"X-Frame-Options","value":"DENY"}]}],
+  "outputDirectory":"public","framework":null,"installCommand":"npm ci","regions":["bom1"]
+}
