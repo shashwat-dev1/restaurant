@@ -98,6 +98,11 @@ get('search').oninput = renderMenu
 async function loadMenu() {
   try {
     const data = await api('menu')
+    if (data.demo && view === 'cart' && !get('demoGuestNotice')) {
+      const notice = el('p','Demo order. Use a fictional name and example mobile number.')
+      notice.id = 'demoGuestNotice'
+      get('checkout').before(notice)
+    }
     menu = data.menu
     const category = get('category').value
     get('category').replaceChildren(...['All dishes',...new Set(menu.map(d => d.category))].map((label,index) => new Option(label,index ? label : '')))

@@ -82,6 +82,11 @@ export async function refreshStaff() {
     const db = await api('staff',null,'&portal=' + portal)
     if (!portals[portal]?.includes(db.staff.role)) throw new Error('You do not have access to this portal.')
     active = true
+    if (db.demo && !get('demoStaffNotice')) {
+      const notice = el('p','Demo workspace · Sample orders and simulated payments')
+      notice.id = 'demoStaffNotice'
+      get('portalTitle').after(notice)
+    }
     document.dispatchEvent(new CustomEvent('staff-data',{detail:db}))
     notifyNewTickets(db.orders)
     renderTables(db.tables)

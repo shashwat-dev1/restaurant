@@ -6,9 +6,10 @@ import os
 import secrets
 
 base=os.environ.get('TASTY_QA_URL','http://localhost:3092').rstrip('/')
+if urlparse(base).hostname not in {'localhost','127.0.0.1','tasty-terrace-erp-demo.vercel.app'}:
+    raise ValueError('Run this mutating test only against the isolated ERP demo.')
 output=Path(os.environ.get('DEMO_OUTPUT_DIR','demo-output'))
 qr=(output/'table-14-url.txt').read_text().strip()
-password=os.environ['TASTY_QA_PASSWORD']
 guest_name='Staging Guest ' + secrets.token_hex(3)
 guest_number='987' + str(secrets.randbelow(10000000)).zfill(7)
 with sync_playwright() as p:
@@ -18,12 +19,13 @@ with sync_playwright() as p:
         context=browser.new_context(viewport={'width':width,'height':1000})
         page=context.new_page()
         page.on('pageerror',lambda e:errors.append(str(e)))
-        page.route('https://**/*',lambda route:route.abort())
+        page.route('https://**/*',lambda route:route.continue_() if route.request.url.startswith(base + '/') else route.abort())
         return context,page
     def login(page, role, route):
         page.goto(base+route,wait_until='domcontentloaded')
         page.wait_for_url('**/admin/login')
         page.locator('#username').fill('demo-'+role)
+        password=os.environ.get('TASTY_QA_'+role.upper()+'_PASSWORD') or os.environ['TASTY_QA_PASSWORD']
         page.locator('#key').fill(password)
         page.get_by_role('button',name='Sign in').click()
         page.wait_for_url('**'+route)

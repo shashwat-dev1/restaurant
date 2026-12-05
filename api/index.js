@@ -15,14 +15,17 @@ function database() {
   return getFirestore()
 }
 
-function demoTable() {
-  const url = process.env.DEMO_TABLE_URL
-  if (!url) return { url:null }
+function demoMode() {
   const project = process.env.FIREBASE_SERVICE_ACCOUNT
     ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT).project_id
     : process.env.GCLOUD_PROJECT
-  if (!project?.startsWith('tasty-terrace-demo-') &&
-      !(project?.startsWith('demo-') && process.env.FIRESTORE_EMULATOR_HOST)) return {url:null}
+  return Boolean(project?.startsWith('tasty-terrace-demo-') ||
+    (project?.startsWith('demo-') && process.env.FIRESTORE_EMULATOR_HOST))
+}
+
+function demoTable() {
+  const url = process.env.DEMO_TABLE_URL
+  if (!url || !demoMode()) return {url:null}
   const parsed = new URL(url)
   if (parsed.pathname !== '/menu' || !parsed.searchParams.has('table') || !parsed.searchParams.has('token')) return {url:null}
   return {url:parsed.href}
@@ -117,7 +120,8 @@ async function place(db, body, operator) {
       tx.update(doc.ref, { reserved:reserved + amount })
       tx.create(db.collection('stockMovements').doc(), { sku:doc.id, delta:0, reservedDelta:amount, orderId:orderRef.id, reason:'checkout reservation', at:Date.now() })
     }
-    if (!customer.exists) tx.create(profileRef, { name, phone:body.phone, createdAt:Date.now() })
+    if (!customer.exists) tx.create(profileRef, { name, createdAt:Date.now(),
+      ...(demoMode() ? { synthetic:true, contactLabel:'Demo checkout' } : { phone:body.phone }) })
     tx.create(orderRef, { ...order, customerId, name, note, table:dining.name, tableId:table.id, sessionId:dining.sessionId ?? null, fingerprint, protectedTracking:true, stockState:'reserved', status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now(), ...(operator ? {by:operator.username} : {}) }] })
     return { id:orderRef.id, access:orderAccess(orderRef.id, fingerprint) }
   })
@@ -417,6 +421,7 @@ export default async function handler(req, res) {
         const [menu, inventory] = await Promise.all([db.collection('menu').get(), db.collection('inventory').get()])
         const stock = Object.fromEntries(rows(inventory).map(item => [item.id,item.quantity - (item.reserved ?? 0)]))
         result = {
+          demo:demoMode(),
           menu:rows(menu).map(({recipe, available, foodCost, ...dish}) => ({ ...dish, available:available && Object.entries(recipe).every(([sku, count]) => (stock[sku] ?? 0) >= count) })),
           links:Object.fromEntries(['INSTAGRAM','FACEBOOK','YOUTUBE','GOOGLE_REVIEW'].map(key => [key, process.env[key + '_URL'] ?? '']))
         }
@@ -489,7 +494,7 @@ export default async function handler(req, res) {
           portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null
         ])
         const queue = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['ready','served'] }[portal]
-        result = { staff, orders:[...rows(orders), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
+        result = { staff, demo:demoMode(), orders:[...rows(orders), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
           if (portal === 'kitchen' || portal === 'waiter') {
             delete order.name
             delete order.payment
