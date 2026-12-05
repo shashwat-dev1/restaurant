@@ -67,6 +67,8 @@ Run `npm.cmd test`, `node --check` on JavaScript, and the browser checklist in `
 
 Owners and managers can transfer an open session from the table floor to an empty table with a valid QR code. The transfer moves unsettled orders in one transaction and records an audit event. Settled tickets retain their original table. Guests can continue tracking existing orders and should scan the new table's QR before placing another one. Cashiers can split a single ticket across cash, UPI and card.
 
+In **Reports**, owners and managers can export up to 31 days of inventory receipts, consumption, wastage, and adjustments by ingredient. On-hand quantity, reservations, and estimated valuation reflect the current stock snapshot. Valuation is blank for ingredients without a recorded unit cost.
+
 The browser suite passed in five independent role sessions. It covers a two-dish Table 14 checkout, preparation and recipe deduction, tracking, games, waiter service, bill request, test payment recording, feedback, CRM and coupon redemption on a customized follow-up order. It checks eight viewport widths from 360 to 1920 px. Separate API tests checked staff account activation and revocation, settings permissions, stock recount conflicts, and duplicate wastage submissions.
 
 | Area | State |

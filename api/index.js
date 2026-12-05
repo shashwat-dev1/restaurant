@@ -4,7 +4,7 @@ import { getFirestore } from 'firebase-admin/firestore'
 import QRCode from 'qrcode'
 import { validPhone, validKey, nextStatus, fail, makeOrder } from '../domain.js'
 import { login, logout, staffFor } from '../staff-auth.js'
-import { overview, customerDirectory, customerProfile } from '../reporting.js'
+import { overview, customerDirectory, customerProfile, inventoryReport } from '../reporting.js'
 import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
 import { recentAudit, restaurantDetails, saveRestaurant, saveStaff, staffDirectory } from '../administration.js'
 import { preparePayment, samePayment } from '../billing.js'
@@ -461,7 +461,7 @@ export default async function handler(req, res) {
   try {
     const query = new URL(req.url, 'http://localhost').searchParams
     const action = query.get('action')
-    const method = ['menu','track','staff','table','session','salesReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
+    const method = ['menu','track','staff','table','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
     if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
     if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
@@ -514,6 +514,7 @@ export default async function handler(req, res) {
       case 'loyaltySettings': await staffFor(db, req, ['owner']); result = (await db.doc('settings/loyalty').get()).data() ?? { enabled:false }; break
       case 'saveLoyalty': result = await saveLoyalty(db,body,await staffFor(db, req, ['owner'])); break
       case 'salesReport': await staffFor(db, req, operationalRoles); result = await salesReport(db, query); break
+      case 'inventoryReport': await staffFor(db, req, operationalRoles); result = await inventoryReport(db,query); break
       case 'overview': await staffFor(db, req, operationalRoles); result = await overview(db, query.get('range') ?? 'today'); break
       case 'customers': await staffFor(db, req, operationalRoles); result = await customerDirectory(db, query); break
       case 'customer': await staffFor(db, req, operationalRoles); result = await customerProfile(db, query.get('id')); break

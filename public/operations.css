@@ -76,4 +76,9 @@
 .billing-dialog{width:min(460px,calc(100% - 24px));border:1px solid var(--desk-border);border-radius:9px;padding:20px}
 .billing-dialog::backdrop{background:#132820a3}
 #printed-bill{display:none}
+#inventoryReportRows{max-width:100%;overflow:auto;margin-top:12px}
+#inventoryReportRows table{border-collapse:collapse;width:100%;background:var(--desk-surface);font-variant-numeric:tabular-nums}
+#inventoryReportRows caption{text-align:left;padding:10px;color:#435b57}
+#inventoryReportRows th,#inventoryReportRows td{padding:9px 12px;border-bottom:1px solid var(--desk-border);text-align:right}
+#inventoryReportRows th:first-child,#inventoryReportRows td:first-child{text-align:left}
 @media print{body:has(#printed-bill)>:not(#printed-bill){display:none!important}#printed-bill{display:block;padding:16px;color:#000}}

@@ -349,3 +349,51 @@ get('stockCountForm').onsubmit = async event => {
   } catch (error) { get('stockCountMessage').textContent = error.message }
   finally { submit.disabled = false }
 }
+
+get('inventoryReportForm').onsubmit = async event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  const submit = form.querySelector('button')
+  const status = get('inventoryReportMessage')
+  get('inventoryReportExport').replaceChildren()
+  get('inventoryReportRows').replaceChildren()
+  submit.disabled = true
+  status.textContent = 'Loading stock movements…'
+  try {
+    const report = await api('inventoryReport',null,'&' + new URLSearchParams(new FormData(form)))
+    const headings = ['Ingredient','Unit','Received','Consumed','Wasted','Other adjustments','Current stock','Reserved','Current value (INR)']
+    const data = report.ingredients.map(item => [
+      item.name,item.unit,item.received,item.consumed,item.wasted,item.adjusted,item.onHand,item.reserved,
+      item.value === null ? '' : (item.value / 100).toFixed(2)
+    ])
+    const table = el('table','')
+    table.append(el('caption','Movements for the selected dates, with current stock and estimated valuation'))
+    const header = el('thead','')
+    const headerRow = el('tr','')
+    headerRow.append(...headings.map(heading => Object.assign(el('th',heading),{scope:'col'})))
+    header.append(headerRow)
+    table.append(header)
+    const body = el('tbody','')
+    for (const row of data) {
+      const line = el('tr','')
+      line.append(...row.map(value => el('td',value === '' ? '—' : value)))
+      body.append(line)
+    }
+    table.append(body)
+    get('inventoryReportRows').append(table)
+    status.textContent = report.transactions + ' stock movements in this period.'
+    if (data.length) get('inventoryReportExport').append(button('Download stock CSV',() => {
+      const csvCell = value => {
+        const special = ['=','+','-','@',String.fromCharCode(9),String.fromCharCode(13)]
+        const literal = typeof value === 'string' && special.includes(value[0]) ? "'" + value : String(value)
+        return '"' + literal.replaceAll('"','""') + '"'
+      }
+      const csv = [headings,...data].map(row => row.map(csvCell).join(',')).join('\r\n')
+      const url = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}))
+      const link = Object.assign(document.createElement('a'),{href:url,download:'tasty-terrace-inventory.csv'})
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(url),1000)
+    }))
+  } catch (error) { status.textContent = error.message }
+  finally { submit.disabled = false }
+}

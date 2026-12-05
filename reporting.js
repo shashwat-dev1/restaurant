@@ -8,6 +8,36 @@ const asDate = timestamp => calendar.format(timestamp)
 const beginning = value => Date.parse(value + 'T00:00:00+05:30')
 const rows = snapshot => snapshot.docs.map(doc => ({ ...doc.data(), id:doc.id }))
 
+export async function inventoryReport(db, query) {
+  const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') && Number.isFinite(beginning(value)) && asDate(beginning(value)) === value
+  const startDate = query.get('start')
+  const endDate = query.get('end')
+  if (!validDate(startDate) || !validDate(endDate)) fail('Choose valid report dates.')
+  const start = beginning(startDate)
+  const end = beginning(endDate) + day
+  if (end <= start || end - start > 31 * day) fail('Choose a date range of up to 31 days.')
+  const [items,movements] = await Promise.all([
+    db.collection('inventory').get(),
+    db.collection('stockMovements').where('at','>=',start).where('at','<',end).orderBy('at').limit(10001).get()
+  ])
+  if (movements.size > 10000) fail('Choose a shorter date range.',422)
+  const totals = new Map(rows(items).map(item => [item.id,{
+    id:item.id,name:item.name,unit:item.unit,onHand:item.quantity,reserved:item.reserved ?? 0,
+    value:Number.isSafeInteger(item.unitCostPaise) ? item.quantity * item.unitCostPaise : null,
+    received:0,consumed:0,wasted:0,adjusted:0
+  }]))
+  for (const movement of rows(movements)) {
+    const item = totals.get(movement.sku)
+    if (!item) continue
+    if (movement.kind === 'waste') item.wasted -= movement.delta
+    else if (movement.orderId && ['preparation started','order','cancelled before preparation'].includes(movement.reason)) item.consumed -= movement.delta
+    else if (movement.purchaseId && movement.reason === 'purchase received') item.received += movement.delta
+    else if (movement.reason !== 'opening stock' && !movement.orderId) item.adjusted += movement.delta
+  }
+  return { startDate,endDate,transactions:movements.size,
+    ingredients:[...totals.values()].sort((a,b)=>a.name.localeCompare(b.name)) }
+}
+
 export async function overview(db, range) {
   const today = beginning(asDate(Date.now()))
   const days = { today:1, yesterday:1, week:7, month:30 }
