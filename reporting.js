@@ -38,7 +38,9 @@ export async function overview(db, range) {
     const hour = hours[Number(hourOf.format(order.payment.recordedAt))]
     hour.revenue += amount
     hour.orders++
-    methods[order.payment.method] = (methods[order.payment.method] ?? 0) + amount
+    for (const tender of order.payment.tenders ?? [order.payment]) {
+      methods[tender.method] = (methods[tender.method] ?? 0) + tender.amount
+    }
     if (order.items.every(line => Number.isSafeInteger(line.foodCost))) {
       foodCost += order.items.reduce((sum,line) => sum + line.quantity * line.foodCost,0)
       costed++

@@ -7,6 +7,7 @@ import { login, logout, staffFor } from '../staff-auth.js'
 import { overview, customerDirectory, customerProfile } from '../reporting.js'
 import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
 import { recentAudit, restaurantDetails, saveRestaurant, saveStaff, staffDirectory } from '../administration.js'
+import { preparePayment, samePayment } from '../billing.js'
 
 function database() {
   if (!getApps().length) {
@@ -132,10 +133,15 @@ async function advance(db, body, staff) {
   if (!operationalRoles.includes(staff.role) && !roleTransitions[staff.role]?.includes(body.to)) fail('This action is outside your role.', 403)
   const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
   if (body.to === 'cancelled' && (!reason || reason.length > 240)) fail('Enter a cancellation reason.')
-  if (body.to === 'paid' && !['cash','upi','card'].includes(body.method)) fail('Choose the confirmed payment method.')
   return db.runTransaction(async tx => {
     const order = (await tx.get(ref)).data()
     if (!order) fail('Order not found.', 404)
+    const at = Date.now()
+    const payment = body.to === 'paid' ? preparePayment(body,order.total,staff.username,at) : null
+    if (payment?.request && order.status === 'paid' && order.payment?.request === payment.request) {
+      if (!samePayment(order.payment,payment)) fail('That payment was already recorded with different amounts.',409)
+      return { status:'paid' }
+    }
     if (body.from !== order.status) fail('The order changed. Refresh and try again.', 409)
     const cancel = body.to === 'cancelled' && ['placed','accepted','preparing','ready'].includes(order.status)
     if (cancel && staff.role === 'kitchen' && order.status === 'ready') fail('Ask a manager to cancel a ready order.', 403)
@@ -164,7 +170,6 @@ async function advance(db, body, staff) {
         tx.create(db.collection('stockMovements').doc(), { sku:doc.id, delta, reservedDelta:held ? -amount : 0, orderId:ref.id, reason:consume ? 'preparation started' : 'cancelled before preparation', at:Date.now() })
       }
     }
-    const at = Date.now()
     if (order.releaseCoupon) tx.update(order.releaseCoupon,{ redeemedAt:null, redeemedOrderId:null })
     let reward
     if (body.to === 'paid') {
@@ -188,7 +193,7 @@ async function advance(db, body, staff) {
       }
     }
     const event = { status:body.to, at, by:staff.username, ...(cancel ? { reason } : {}) }
-    tx.update(ref, { status:body.to, events:[...order.events, event], ...(consume ? { stockState:'consumed' } : beforePreparation && held ? { stockState:'released' } : {}), ...(body.to === 'paid' ? { payment:{ method:body.method, amount:order.total, recordedAt:at, recordedBy:staff.username } } : {}), ...(reward ? { reward } : {}) })
+    tx.update(ref, { status:body.to, events:[...order.events, event], ...(consume ? { stockState:'consumed' } : beforePreparation && held ? { stockState:'released' } : {}), ...(payment ? { payment } : {}), ...(reward ? { reward } : {}) })
     return { status:body.to }
   })
 }
@@ -373,7 +378,10 @@ async function salesReport(db, query) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 31 * 86400000) fail('Choose a date range of up to 31 days.')
   const snapshot = await db.collection('orders').where('payment.recordedAt','>=',start).where('payment.recordedAt','<',end).orderBy('payment.recordedAt').limit(2001).get()
   if (snapshot.size > 2000) fail('Choose a shorter date range.',422)
-  const entries = rows(snapshot).map(({id,table,total,payment}) => ({id,table,total, method:payment.method,at:payment.recordedAt}))
+  const entries = rows(snapshot).map(({id,table,total,payment}) => ({
+    id,table,total, method:payment.method,at:payment.recordedAt,
+    tenders:payment.tenders ?? [{method:payment.method,amount:payment.amount}]
+  }))
   return { orders:entries, revenue:entries.reduce((sum, entry) => sum + entry.total,0) }
 }
 

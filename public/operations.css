@@ -73,3 +73,7 @@
   .work-nav #logout{border:0;border-left:1px solid var(--desk-border);white-space:nowrap;padding:7px 9px}
 }
 @media print{.operations .work-nav{display:none!important}.operations #desk{display:block}}
+.billing-dialog{width:min(460px,calc(100% - 24px));border:1px solid var(--desk-border);border-radius:9px;padding:20px}
+.billing-dialog::backdrop{background:#132820a3}
+#printed-bill{display:none}
+@media print{body:has(#printed-bill)>:not(#printed-bill){display:none!important}#printed-bill{display:block;padding:16px;color:#000}}

@@ -119,8 +119,8 @@ export async function refreshStaff() {
           if (!details.reason) return
         }
         if (target === 'paid') {
-          details.method = prompt('Confirm payment method: cash, upi, or card')?.trim().toLowerCase()
-          if (!details.method) return
+          openPayment(order)
+          return
         }
         try { await api('advance',{ id:order.id, from:order.status, to:target, ...details }); await refreshStaff() }
         catch (error) { get('staffMessage').textContent = error.message }
@@ -136,12 +136,7 @@ export async function refreshStaff() {
         }
       }
       if (order.requests?.bill?.open && order.status === 'served') card.append(el('p','Bill requested'))
-      if (portal === 'cashier') card.append(button('Print receipt',() => {
-        document.querySelector('.receipt')?.classList.remove('receipt')
-        card.classList.add('receipt')
-        print()
-        card.classList.remove('receipt')
-      }))
+      if (portal === 'cashier') card.append(button(order.payment ? 'Print receipt' : 'Print bill',() => printBill(order)))
       return card
     }))
     if (portal === 'kitchen') {
@@ -347,4 +342,79 @@ get('reportForm').onsubmit = async event => {
       setTimeout(() => URL.revokeObjectURL(url),1000)
     }))
   } catch (error) { output.textContent = error.message }
+}
+
+let paymentDialog
+function openPayment(order) {
+  paymentDialog?.remove()
+  const dialog = el('dialog','')
+  dialog.className = 'billing-dialog'
+  paymentDialog = dialog
+  const total = el('p','Amount due · ' + currency(order.total))
+  const form = el('form','')
+  const inputs = new Map()
+  for (const method of ['cash','upi','card']) {
+    const label = el('label',method === 'upi' ? 'UPI (₹)' : method[0].toUpperCase() + method.slice(1) + ' (₹)')
+    const input = Object.assign(document.createElement('input'),{type:'number',min:'0',step:'0.01',value:method === 'cash' ? (order.total / 100).toFixed(2) : '0'})
+    label.append(input)
+    inputs.set(method,input)
+    form.append(label)
+  }
+  const balance = el('p','')
+  balance.setAttribute('role','status')
+  const message = el('p','')
+  message.setAttribute('role','alert')
+  const submit = el('button','Confirm recorded payment')
+  submit.className = 'primary'
+  let prior
+  function read() {
+    const tenders = [...inputs].map(([method,input]) => ({method,amount:Math.round(Number(input.value) * 100)})).filter(row => row.amount !== 0)
+    return order.total === 0 && !tenders.length ? [{method:'cash',amount:0}] : tenders
+  }
+  function updateBalance() {
+    const remaining = order.total - read().reduce((sum,row) => sum + row.amount,0)
+    balance.textContent = remaining === 0 ? 'Payment amounts match the bill.' : remaining > 0 ? 'Still due · ' + currency(remaining) : 'Overpaid · ' + currency(-remaining)
+    submit.disabled = remaining !== 0
+  }
+  form.oninput = updateBalance
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const tenders = read()
+    const signature = JSON.stringify(tenders)
+    if (prior?.signature !== signature) prior = {signature,id:crypto.randomUUID()}
+    submit.disabled = true
+    try {
+      await api('advance',{id:order.id,from:order.status,to:'paid',tenders,request:prior.id})
+      dialog.close()
+      await refreshStaff()
+    } catch (error) {
+      message.textContent = error.message
+      updateBalance()
+    }
+  }
+  form.append(balance,message,submit,button('Cancel',() => dialog.close()))
+  dialog.append(el('h2','Record payment · ' + order.table),total,el('p','Enter amounts the guest has already paid.'),form)
+  document.body.append(dialog)
+  updateBalance()
+  dialog.showModal()
+}
+
+async function printBill(order) {
+  let restaurant
+  try { restaurant = await api('restaurant') }
+  catch (error) { get('staffMessage').textContent = error.message; return }
+  const bill = el('section','')
+  bill.id = 'printed-bill'
+  bill.append(el('h1',restaurant.name),el('p',[restaurant.address,restaurant.phone].filter(Boolean).join(' · ')),
+    el('h2',order.payment ? 'Payment receipt' : 'Guest bill'),el('p',order.table + ' · Order ' + order.id),
+    el('p',new Date(order.createdAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})))
+  for (const item of order.items) bill.append(el('p',item.quantity + ' × ' + item.name + ' · ' + currency(item.price * item.quantity)))
+  if (order.discount) bill.append(el('p','Discount · ' + currency(order.discount)))
+  bill.append(el('strong','Total · ' + currency(order.total)))
+  if (order.payment) {
+    for (const part of order.payment.tenders ?? [order.payment]) bill.append(el('p',part.method.toUpperCase() + ' · ' + currency(part.amount)))
+  } else bill.append(el('p','Payment due'))
+  document.body.append(bill)
+  try { print() }
+  finally { bill.remove() }
 }
