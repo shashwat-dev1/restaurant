@@ -1,7 +1,7 @@
 import { api, atLogin, button, currency, el, portal, refreshStaff } from './staff.js'
 
 const get = id => document.getElementById(id)
-const panels = { overview:'overviewPanel', orders:'ordersPanel', tables:'tablesPanel', pos:'posPanel', menu:'inventoryPanel', purchasing:'purchasingPanel', customers:'customersPanel', reports:'reportsPanel', loyalty:'loyaltyPanel' }
+const panels = { overview:'overviewPanel', orders:'ordersPanel', tables:'tablesPanel', pos:'posPanel', menu:'inventoryPanel', purchasing:'purchasingPanel', customers:'customersPanel', reports:'reportsPanel', loyalty:'loyaltyPanel', people:'peoplePanel', settings:'settingsPanel' }
 const access = { admin:['overview','orders','tables','pos','menu','purchasing','customers','reports'], kitchen:['orders'], cashier:['orders','pos'], waiter:['orders','tables'] }
 const time = new Intl.DateTimeFormat('en-IN',{ dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata' })
 const date = value => value ? time.format(value) : '—'
@@ -12,7 +12,7 @@ let posItems = []
 let posTables = []
 let posRequest
 const basket = new Map()
-const actions = { overview:loadOverview, customers:() => loadCustomers(), pos:loadPOS, purchasing:loadPurchasing, loyalty:loadLoyalty }
+const actions = { overview:loadOverview, customers:() => loadCustomers(), pos:loadPOS, purchasing:loadPurchasing, loyalty:loadLoyalty, people:loadPeople, settings:loadRestaurant }
 
 function selectPanel(panel) {
   if (!availablePanels.includes(panel)) return
@@ -31,10 +31,14 @@ for (const control of get('workspaceNav').children) {
 }
 document.addEventListener('staff-data',event => {
   inventory = event.detail.inventory
+  options(get('stockCountForm').elements.id,inventory,'Select an ingredient')
+  showObservedStock()
   if (portal === 'admin' && event.detail.staff.role === 'owner' && !availablePanels.includes('loyalty')) {
-    availablePanels.push('loyalty')
-    get('workspaceNav').querySelector('[data-panel=loyalty]').hidden = false
+    availablePanels.push('loyalty','people','settings')
+    for (const panel of ['loyalty','people','settings']) get('workspaceNav').querySelector('[data-panel=' + panel + ']').hidden = false
   }
+  get('staffIdentity').textContent = event.detail.staff.username + ' · ' + event.detail.staff.role
+  get('shiftDate').textContent = new Intl.DateTimeFormat('en-IN',{ dateStyle:'full',timeZone:'Asia/Kolkata' }).format(new Date())
   if (!activePanel) selectPanel(availablePanels[0])
   if (activePanel === 'purchasing') setStockOptions()
 })
@@ -122,10 +126,20 @@ async function showCustomer(id) {
     const panel = get('customerDetail')
     panel.hidden = false
     panel.replaceChildren(el('h3',profile.name),
+      listRow('Contact',profile.contact ?? '—'),listRow('Marketing consent',profile.consent ? 'Opted in' : 'No consent recorded'),
       listRow('Visits',profile.visits),listRow('Orders',profile.totalOrders),listRow('Lifetime spending',currency(profile.spend)),listRow('Loyalty points',profile.points),
       listRow('Average paid order',currency(profile.averageOrder)),listRow('First visit',date(profile.firstVisit)),listRow('Last visit',date(profile.lastVisit)),
       el('h4','Frequently ordered'),...profile.favourites.map(item => listRow(item.name,item.count)),el('h4','Recent orders'),
       ...profile.orders.map(order => listRow(date(order.createdAt) + ' · ' + order.table + ' · ' + order.status,currency(order.total))))
+    if (profile.preferredCategories?.length) panel.append(el('h4','Preferred categories'),
+      ...profile.preferredCategories.map(([category,count]) => listRow(category,count)))
+    if (profile.pointsHistory?.length) panel.append(el('h4','Loyalty activity'),
+      ...profile.pointsHistory.map(entry => listRow(date(entry.at),'+' + entry.points + ' points')))
+    if (profile.rewards?.length) panel.append(el('h4','Offers'),
+      ...profile.rewards.map(reward => listRow(currency(reward.amount) + ' off a future order',
+        reward.redeemedAt ? 'Used ' + date(reward.redeemedAt) : 'Expires ' + date(reward.expiresAt))))
+    if (profile.feedback?.length) panel.append(el('h4','Customer feedback'),
+      ...profile.feedback.map(entry => listRow(entry.comments || date(entry.at),entry.overall + ' / 5')))
     panel.scrollIntoView({block:'start'})
   } catch (error) { get('customerMessage').textContent = error.message }
 }
@@ -139,8 +153,13 @@ async function loadPOS() {
   try {
     const [tables,menu] = await Promise.all([api('posTables'),api('menu')])
     posItems = menu.menu
-    posTables = tables
-    options(get('posForm').elements.table,tables,'Select an open table')
+    posTables = tables.sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))
+    const tableChoice = get('posForm').elements.table
+    options(tableChoice,tables,'Select an open table')
+    get('posFloor').replaceChildren(...tables.map(table => button(table.name,() => {
+      tableChoice.value = table.id
+      for (const control of get('posFloor').children) control.setAttribute('aria-pressed',String(control.textContent === table.name))
+    })))
     renderPOS()
     if (!tables.length) get('posMessage').textContent = 'Open a table session to start.'
   } catch (error) { get('posMessage').textContent = error.message }
@@ -252,4 +271,75 @@ get('loyaltyForm').onsubmit = async event => {
       couponAmount:Math.round(Number(data.amount) * 100), couponMinimum:Math.round(Number(data.minimum) * 100), validDays:Number(data.validDays) })
     get('loyaltyMessage').textContent = 'Loyalty policy saved.'
   } catch (error) { get('loyaltyMessage').textContent = error.message }
+}
+
+async function loadPeople() {
+  const form = get('peopleForm').elements
+  try {
+    const [people,audit] = await Promise.all([api('staffDirectory'),api('audit')])
+    get('peopleList').replaceChildren(...people.map(person => listRow(person.username,
+      person.role + ' · ' + (person.active ? 'Active' : 'Disabled'),button('Edit',() => {
+        form.username.value = person.username
+        form.role.value = person.role
+        form.active.checked = person.active
+        form.password.value = ''
+        form.password.focus()
+      }))))
+    get('auditRows').replaceChildren(...audit.map(event => listRow(
+      event.action + (event.reference ? ' · ' + event.reference : ''),date(event.at) + ' · ' + (event.by ?? 'system'))))
+  } catch (error) { get('peopleMessage').textContent = error.message }
+}
+get('peopleForm').onsubmit = async event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  const data = Object.fromEntries(new FormData(form))
+  const payload = { username:data.username,role:data.role,active:data.active === 'on',...(data.password ? {password:data.password} : {}) }
+  try {
+    await api('saveStaff',payload)
+    form.elements.password.value = ''
+    get('peopleMessage').textContent = 'Staff account saved.'
+    await loadPeople()
+  } catch (error) { get('peopleMessage').textContent = error.message }
+}
+async function loadRestaurant() {
+  try {
+    const result = await api('restaurant')
+    for (const [key,value] of Object.entries(result)) get('restaurantForm').elements.namedItem(key).value = value
+  } catch (error) { get('restaurantMessage').textContent = error.message }
+}
+api('restaurant').then(details => { document.querySelector('header .brand').textContent = details.name }).catch(() => {})
+get('restaurantForm').onsubmit = async event => {
+  event.preventDefault()
+  const data = Object.fromEntries(new FormData(event.currentTarget))
+  try {
+    await api('saveRestaurant',{...data,confirmationMinutes:Number(data.confirmationMinutes)})
+    document.querySelector('header .brand').textContent = data.name
+    get('restaurantMessage').textContent = 'Restaurant details saved.'
+  } catch (error) { get('restaurantMessage').textContent = error.message }
+}
+
+function showObservedStock() {
+  const item = inventory.find(item => item.id === get('stockCountForm').elements.id.value)
+  get('observedStock').textContent = item ? 'System stock ' + item.quantity + ' ' + item.unit + ' · ' + (item.reserved ?? 0) + ' reserved' : ''
+}
+get('stockCountForm').elements.id.onchange = showObservedStock
+let stockCountRequest
+get('stockCountForm').onsubmit = async event => {
+  event.preventDefault()
+  const form = event.currentTarget
+  const data = Object.fromEntries(new FormData(form))
+  const item = inventory.find(item => item.id === data.id)
+  if (!item) return
+  const payload = {...data,count:Number(data.count),observed:item.quantity}
+  const signature = JSON.stringify(payload)
+  if (stockCountRequest?.signature !== signature) stockCountRequest = {signature,id:crypto.randomUUID()}
+  const submit = form.querySelector('button')
+  submit.disabled = true
+  try {
+    const response = await api('reconcileStock',{...payload,request:stockCountRequest.id})
+    stockCountRequest = null
+    await refreshStaff()
+    get('stockCountMessage').textContent = 'Movement recorded. Stock now ' + response.quantity + ' ' + item.unit + '.'
+  } catch (error) { get('stockCountMessage').textContent = error.message }
+  finally { submit.disabled = false }
 }

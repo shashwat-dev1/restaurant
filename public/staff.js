@@ -26,6 +26,7 @@ function orderCard(order) {
     const list = el('ul','')
     for (const item of order.items) {
       const line = el('li',item.quantity + ' × ' + item.name)
+      if (item.options?.length || item.note) line.append(el('p',[...(item.options ?? []),item.note].filter(Boolean).join(' · ')))
       const ready = order.itemProgress?.[item.id]
       if (order.status === 'preparing' && !ready) line.append(button('Mark ' + item.name + ' ready', async () => {
         try { await api('markItemReady',{ id:order.id,item:item.id }); await refreshStaff() }
@@ -47,6 +48,7 @@ const titles = { admin:'Restaurant admin', kitchen:'Kitchen', cashier:'Cashier',
 const actions = { kitchen:['accepted','preparing','ready','cancelled'], cashier:['paid'], waiter:['served'] }
 const loginRoute = '/admin/login'
 export const atLogin = location.pathname === loginRoute
+document.body.classList.toggle('sign-in',atLogin)
 let active = false
 let updating = false
 let audio
@@ -82,11 +84,6 @@ export async function refreshStaff() {
     const db = await api('staff',null,'&portal=' + portal)
     if (!portals[portal]?.includes(db.staff.role)) throw new Error('You do not have access to this portal.')
     active = true
-    if (db.demo && !get('demoStaffNotice')) {
-      const notice = el('p','Demo workspace · Sample orders and simulated payments')
-      notice.id = 'demoStaffNotice'
-      get('portalTitle').after(notice)
-    }
     document.dispatchEvent(new CustomEvent('staff-data',{detail:db}))
     notifyNewTickets(db.orders)
     renderTables(db.tables)
@@ -209,26 +206,42 @@ async function tableAction(id, operation) {
 }
 
 function renderTables(tables) {
-  get('tables').replaceChildren(...tables.map(table => {
-    const row = el('div','')
-    row.className = 'row'
-    row.append(el('span',table.name + ' · ' + (!table.active ? 'Inactive' : table.sessionUntil > Date.now() ? 'Session open' : 'Session closed')))
-    if (table.active) {
-      const open = table.sessionUntil > Date.now()
-      row.append(button(open ? 'Close session' : 'Open session',() => tableAction(table.id,open ? 'close' : 'open')))
-    }
-    if (portal === 'admin') {
-      row.append(button('Regenerate QR',() => {
-        if (confirm('Replace the printed QR code for this table?')) tableAction(table.id,'rotate')
+  get('tables').replaceChildren(...tables.sort((a,b) => Number(a.id) - Number(b.id)).map(table => {
+    const active = table.sessionUntil > Date.now()
+    const orders = table.orders ?? []
+    const state = !table.active ? 'Unavailable' : orders.some(order => order.requests?.bill?.open) ? 'Bill requested'
+      : orders.some(order => order.status === 'ready') ? 'Ready to serve' : orders.some(order => order.status === 'preparing') ? 'Preparing'
+      : orders.some(order => ['placed','accepted'].includes(order.status)) ? 'Order pending' : active ? 'Occupied' : 'Available'
+    const tile = button('',() => {
+      const dialog = get('tableDialog')
+      get('tableDialogTitle').textContent = table.name
+      const content = get('tableDialogContent')
+      content.replaceChildren(el('p',state),...orders.map(order => {
+        const entry = el('div','')
+        entry.className = 'ledger-row'
+        entry.append(el('span',statuses[order.status] + ' · ' + order.items.map(item => item.quantity + ' × ' + item.name).join(', ')),el('strong',currency(order.total)))
+        return entry
       }))
-      if (table.active) row.append(button('Deactivate',() => {
-        if (confirm('Deactivate this table?')) tableAction(table.id,'deactivate')
-      }))
-    }
-    return row
+      const action = (label,operation,confirmText) => button(label,async () => {
+        if (confirmText && !confirm(confirmText)) return
+        dialog.close()
+        await tableAction(table.id,operation)
+      })
+      if (table.active) content.append(action(active ? 'Close session' : 'Open session',active ? 'close' : 'open'))
+      if (portal === 'admin') {
+        content.append(action('Regenerate QR','rotate','Replace the printed QR for this table?'))
+        if (table.active) content.append(action('Deactivate','deactivate','Deactivate this table?'))
+      }
+      dialog.showModal()
+    })
+    tile.className = 'table-tile'
+    tile.dataset.state = state
+    tile.append(el('strong',table.name),el('span',state),
+      el('small',orders.length ? orders.length + ' open · ' + currency(orders.reduce((sum,order) => sum + order.total,0)) : ''))
+    return tile
   }))
 }
-
+get('closeTableDialog').onclick = () => get('tableDialog').close()
 get('staffForm').onsubmit = async event => {
   event.preventDefault()
   try {
@@ -267,6 +280,11 @@ get('dishPicker').onchange = () => {
   const form = get('menuEditor')
   const dish = catalog.find(item => item.id === get('dishPicker').value)
   for (const key of ['id','name','category','description','price','image','prepMinutes','dietary']) form.elements.namedItem(key).value = dish?.[key] ?? ''
+  for (const field of ['variants','addons']) {
+    form.elements.namedItem(field).value = (dish?.[field] ?? []).map(option =>
+      [option.id,option.name,(option.priceDelta / 100).toFixed(2),Object.entries(option.recipe).map(([sku,qty]) => sku + '=' + qty).join(', ')].join(' | ')
+    ).join('\n')
+  }
   form.elements.namedItem('popular').checked = dish?.popular ?? false
   form.elements.namedItem('available').checked = dish?.available ?? true
   form.elements.namedItem('recipe').value = Object.entries(dish?.recipe ?? {}).map(([sku,quantity]) => sku + '=' + quantity).join('\n')
@@ -294,6 +312,15 @@ get('menuEditor').onsubmit = event => {
     return [sku.trim(),Number(amount)]
   }))
   const details = { ...data, collection:'menu', price:Number(data.price), available:data.available === 'on', popular:data.popular === 'on', recipe }
+  for (const field of ['variants','addons']) {
+    details[field] = data[field].split('\n').filter(line => line.trim()).map(line => {
+      const [id='',name='',price='',ingredients=''] = line.split('|').map(value => value.trim())
+      return { id,name,priceDelta:Math.round(Number(price) * 100),recipe:Object.fromEntries(ingredients.split(',').filter(value => value.trim()).map(component => {
+        const [sku,quantity] = component.trim().split('=')
+        return [sku.trim(),Number(quantity)]
+      })) }
+    })
+  }
   if (data.prepMinutes) details.prepMinutes = Number(data.prepMinutes)
   else delete details.prepMinutes
   if (!data.dietary) delete details.dietary

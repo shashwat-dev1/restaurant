@@ -27,7 +27,7 @@ export async function overview(db, range) {
   for (let date = start; date < end; date += day) activity[asDate(date)] = { revenue:0, orders:0 }
   const hours = Array.from({length:24},(_,index) => ({label:String(index).padStart(2,'0') + ':00', revenue:0, orders:0}))
   const methods = {}
-  const dishes = {}
+  const dishes = Object.create(null)
   let revenue = 0, foodCost = 0, costed = 0, prep = 0, timed = 0
   for (const order of rows(paid)) {
     const amount = order.payment.amount
@@ -82,10 +82,12 @@ export async function customerDirectory(db, query) {
 
 export async function customerProfile(db, id) {
   if (!validKey(id)) fail('Invalid customer.')
-  const [customer, orders, loyalty] = await Promise.all([
+  const [customer, orders, loyalty, coupons, entries] = await Promise.all([
     db.collection('customers').doc(id).get(),
     db.collection('orders').where('customerId','==',id).limit(2001).get(),
-    db.collection('loyaltyAccounts').doc(id).get()
+    db.collection('loyaltyAccounts').doc(id).get(),
+    db.collection('coupons').where('customerId','==',id).limit(101).get(),
+    db.collection('loyaltyLedger').where('customerId','==',id).limit(401).get()
   ])
   if (!customer.exists) fail('Customer not found.',404)
   if (orders.size > 2000) fail('The customer history exceeds the current reporting limit.',422)
@@ -93,15 +95,26 @@ export async function customerProfile(db, id) {
   const paid = history.filter(order => order.status === 'paid' && order.payment)
   const spend = paid.reduce((sum,order) => sum + order.payment.amount,0)
   const visits = new Set(paid.map(order => order.sessionId ?? order.id)).size
-  const frequency = {}
+  const frequency = Object.create(null)
+  const categories = Object.create(null)
   for (const order of paid) for (const item of order.items) {
     const entry = frequency[item.id] ?? {name:item.name, count:0}
     entry.count += item.quantity
     frequency[item.id] = entry
+    if (item.category) categories[item.category] = (categories[item.category] ?? 0) + item.quantity
   }
-  return { id, name:customer.get('name'), createdAt:customer.get('createdAt'), spend, visits, points:loyalty.get('points') ?? 0, totalOrders:history.length,
+  const recently = history.slice(0,25)
+  const feedback = recently.length ? await db.getAll(...recently.map(order => db.collection('feedback').doc(order.id))) : []
+  const rewards = rows(coupons).sort((a,b) => b.issuedAt - a.issuedAt).slice(0,30)
+    .map(({amount,minimum,expiresAt,redeemedAt}) => ({amount,minimum,expiresAt,redeemedAt}))
+  return { id, name:customer.get('name'), contact:customer.get('phone') ?? customer.get('contactLabel'), createdAt:customer.get('createdAt'),
+    consent:customer.get('marketingConsent') === true, spend, visits, points:loyalty.get('points') ?? 0, totalOrders:history.length,
     averageOrder:paid.length ? Math.round(spend / paid.length) : 0,
     firstVisit:paid.at(-1)?.createdAt ?? null, lastVisit:paid[0]?.createdAt ?? null,
+    discounts:paid.reduce((sum,order) => sum + (order.discount ?? 0),0), rewards,
+    preferredCategories:Object.entries(categories).sort((a,b) => b[1] - a[1]).slice(0,5),
+    pointsHistory:rows(entries).sort((a,b) => b.at - a.at).slice(0,30).map(({points,at}) => ({points,at})),
+    feedback:feedback.filter(doc => doc.exists).map(doc => ({ overall:doc.get('overall'), comments:doc.get('comments'), at:doc.get('at') })),
     favourites:Object.values(frequency).sort((a,b) => b.count - a.count).slice(0,5),
     orders:history.slice(0,40).map(({id,table,total,status,createdAt}) => ({id,table,total,status,createdAt})) }
 }

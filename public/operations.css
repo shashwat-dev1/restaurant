@@ -1,4 +1,4 @@
-.operations{background:#f3f5f7;color:#1c292b}
+.operations{--desk-background:#f1f3f5;--desk-surface:#fff;--desk-border:#d8e0e1;--desk-ink:#223035;--desk-accent:#175548;--desk-space:12px;background:var(--desk-background);color:var(--desk-ink)}
 .operations header{background:#243b36;color:#fffdf4;border:0;gap:16px}
 .operations header a{color:inherit}
 .operations header a:hover{background:#38514a;text-decoration:none}
@@ -24,6 +24,21 @@
 .metrics span{font-size:.88rem;color:#4a6260}
 .metrics strong{font-size:clamp(1rem,2vw,1.7rem);overflow-wrap:anywhere}
 .dashboard-grid,.pos-work{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pos-work{grid-template-columns:minmax(116px,.55fr) minmax(0,1.35fr) minmax(260px,1fr);align-items:start}
+.pos-work>*{min-width:0}
+.pos-work>aside{padding:12px;background:var(--desk-surface);border:1px solid var(--desk-border);border-radius:8px}
+#posFloor{display:grid;gap:6px}
+#posFloor button[aria-pressed=true]{background:#e4eee8;color:#143a30;border-color:#a6c8b7}
+.shift-context{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--desk-border);padding:0 0 9px;margin-bottom:16px;font-size:.9rem;color:#435b57}
+.table-floor{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:9px}
+.table-tile{text-align:left;display:grid;gap:5px;min-height:94px;border:1px solid var(--desk-border);border-top:3px solid #5f8b73;background:var(--desk-surface)}
+.table-tile[data-state="Preparing"],.table-tile[data-state="Order pending"]{border-top-color:#c48625}
+.table-tile[data-state="Ready to serve"],.table-tile[data-state="Bill requested"]{border-top-color:#346b8f}
+.table-tile[data-state="Unavailable"]{border-top-color:#69777a}
+.table-tile span,.table-tile small{font-size:.84rem;color:#425856}
+#tableDialog{width:min(540px,calc(100% - 24px));padding:20px;border:1px solid var(--desk-border);border-radius:9px}
+#tableDialog::backdrop{background:#132820a3}
+#tableDialog button{margin:5px}
 .dashboard-grid article{padding:16px;align-self:start}
 .bar-row,.ledger-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;border-bottom:1px solid #e1e7e7;padding:9px 0}
 .ledger-row:has(button){grid-template-columns:minmax(0,1fr) auto auto}
@@ -43,7 +58,18 @@
 .kitchen-lane article[data-status=placed]{border-left:4px solid #e2a042}
 .kitchen-lane article[data-status=preparing]{border-left:4px solid #20817a}
 #staffForm{background:white;border:1px solid #dce3e3;padding:24px;border-radius:9px}
+.sign-in main{width:min(100%,470px);margin:clamp(20px,8vh,82px) auto 0}
+.sign-in #staffForm{max-width:none}
+.sign-in #staffForm .primary{min-height:46px}
+.sign-in #staffMessage{min-height:24px;color:#9c392c}
 @media(max-width:1150px){.kitchen-board{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:850px){.operations #desk{grid-template-columns:1fr;gap:12px}.work-nav{position:static}.work-nav nav{display:flex;flex-wrap:wrap}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:620px){.dashboard-grid,.pos-work,.kitchen-board{grid-template-columns:1fr}.board-header{align-items:flex-start;flex-direction:column}.ledger-row{gap:6px}.ledger-row button{padding:6px 9px}}
+@media(max-width:850px){.operations #desk{grid-template-columns:1fr;gap:12px}.work-nav{position:static}.work-nav nav{display:flex;flex-wrap:wrap}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pos-work{grid-template-columns:repeat(2,minmax(0,1fr))}.pos-work aside{grid-column:1/-1}#posFloor{display:flex;overflow:auto;gap:8px}#posFloor button{flex:none}}
+@media(max-width:620px){.dashboard-grid,.pos-work,.kitchen-board{grid-template-columns:minmax(0,1fr)}.board-header{align-items:flex-start;flex-direction:column}.ledger-row{gap:6px}.ledger-row button{padding:6px 9px}}
+@media(max-width:850px){
+  .work-nav{grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:5px 8px;gap:4px}
+  .workspace-label{display:none}
+  .work-nav nav{flex-wrap:nowrap;overflow:auto;scrollbar-width:thin}
+  .work-nav nav button{white-space:nowrap;flex:none;padding:7px 10px}
+  .work-nav #logout{border:0;border-left:1px solid var(--desk-border);white-space:nowrap;padding:7px 9px}
+}
 @media print{.operations .work-nav{display:none!important}.operations #desk{display:block}}

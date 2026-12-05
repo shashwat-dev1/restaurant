@@ -6,6 +6,7 @@ import { validPhone, validKey, nextStatus, fail, makeOrder } from '../domain.js'
 import { login, logout, staffFor } from '../staff-auth.js'
 import { overview, customerDirectory, customerProfile } from '../reporting.js'
 import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
+import { recentAudit, restaurantDetails, saveRestaurant, saveStaff, staffDirectory } from '../administration.js'
 
 function database() {
   if (!getApps().length) {
@@ -13,22 +14,6 @@ function database() {
     initializeApp(json ? { credential:cert(JSON.parse(json)) } : { projectId:process.env.GCLOUD_PROJECT })
   }
   return getFirestore()
-}
-
-function demoMode() {
-  const project = process.env.FIREBASE_SERVICE_ACCOUNT
-    ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT).project_id
-    : process.env.GCLOUD_PROJECT
-  return Boolean(project?.startsWith('tasty-terrace-demo-') ||
-    (project?.startsWith('demo-') && process.env.FIRESTORE_EMULATOR_HOST))
-}
-
-function demoTable() {
-  const url = process.env.DEMO_TABLE_URL
-  if (!url || !demoMode()) return {url:null}
-  const parsed = new URL(url)
-  if (parsed.pathname !== '/menu' || !parsed.searchParams.has('table') || !parsed.searchParams.has('token')) return {url:null}
-  return {url:parsed.href}
 }
 
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -66,9 +51,18 @@ async function place(db, body, operator) {
       !lines || Array.isArray(lines) || typeof lines !== 'object') fail('Check your checkout details.')
   const entries = Object.entries(lines).sort(([a],[b]) => a.localeCompare(b))
   if (!entries.length || entries.length > 25 || entries.some(([id, qty]) => !validKey(id) || !Number.isInteger(qty) || qty < 1 || qty > 20)) fail('Check the quantities in your cart.')
+  if (body.selections !== undefined && (!body.selections || typeof body.selections !== 'object' || Array.isArray(body.selections))) fail('Check your dish options.')
+  const selections = Object.fromEntries(Object.entries(body.selections ?? {}).sort(([a],[b]) => a.localeCompare(b)).map(([id,selection]) => {
+    if (!entries.some(([item]) => item === id) || !selection || typeof selection !== 'object' || Array.isArray(selection)) fail('Invalid dish options.')
+    const { variant = '', addons = [], note = '' } = selection
+    if (variant && !validKey(variant) || !Array.isArray(addons) || addons.length > 8 || addons.some(option => !validKey(option)) ||
+        new Set(addons).size !== addons.length || typeof note !== 'string' || note.length > 160) fail('Invalid dish options.')
+    return [id,{ variant, addons:[...addons].sort(), note:note.trim() }]
+  }))
   const coupon = body.coupon
   if (coupon && (!validKey(coupon.id) || typeof coupon.access !== 'string' || typeof body.payable !== 'number')) fail('Invalid offer.')
   const data = [body.table, body.session ?? null, body.token ?? '', customerId, name, note, body.total, entries]
+  if (Object.keys(selections).length) data.push(selections)
   if (coupon) data.push(coupon.id,body.payable)
   if (operator) data.push(operator.username)
   const fingerprint = hash(JSON.stringify(data))
@@ -85,7 +79,7 @@ async function place(db, body, operator) {
     const dining = operator ? table.data() : checkTable(table, typeof body.token === 'string' ? body.token : '')
     if (operator && (!dining?.active || !dining.sessionId || dining.sessionUntil <= Date.now())) fail('Open a dining session before taking orders.',409)
     if (dining.tokenHash && dining.sessionId !== body.session) fail('Your dining session changed. Scan the table QR again.', 409)
-    const order = makeOrder(Object.fromEntries(entries), Object.fromEntries(menu.map(doc => [doc.id, doc.data()])))
+    const order = makeOrder(Object.fromEntries(entries), Object.fromEntries(menu.map(doc => [doc.id, doc.data()])),selections)
     if (order.total !== body.total) fail('Menu prices changed. Refresh the menu before ordering.', 409)
     if (coupon) {
       const ref = db.collection('coupons').doc(coupon.id)
@@ -107,7 +101,10 @@ async function place(db, body, operator) {
     for (const line of order.items) {
       const dish = dishById[line.id]
       line.category = dish.category ?? 'Uncategorised'
-      const recipe = Object.entries(dish.recipe)
+      const picked = Object.hasOwn(selections,line.id) ? selections[line.id] : {}
+      const options = [...(dish.variants ?? []).filter(option => option.id === picked.variant),
+        ...(dish.addons ?? []).filter(option => picked.addons?.includes(option.id))]
+      const recipe = [dish.recipe,...options.map(option => option.recipe)].flatMap(Object.entries)
       if (recipe.every(([sku]) => Number.isSafeInteger(ingredientCost[sku]))) {
         line.foodCost = recipe.reduce((sum,[sku,amount]) => sum + ingredientCost[sku] * amount,0)
       }
@@ -121,7 +118,7 @@ async function place(db, body, operator) {
       tx.create(db.collection('stockMovements').doc(), { sku:doc.id, delta:0, reservedDelta:amount, orderId:orderRef.id, reason:'checkout reservation', at:Date.now() })
     }
     if (!customer.exists) tx.create(profileRef, { name, createdAt:Date.now(),
-      ...(demoMode() ? { synthetic:true, contactLabel:'Demo checkout' } : { phone:body.phone }) })
+      phone:body.phone })
     tx.create(orderRef, { ...order, customerId, name, note, table:dining.name, tableId:table.id, sessionId:dining.sessionId ?? null, fingerprint, protectedTracking:true, stockState:'reserved', status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now(), ...(operator ? {by:operator.username} : {}) }] })
     return { id:orderRef.id, access:orderAccess(orderRef.id, fingerprint) }
   })
@@ -216,6 +213,35 @@ async function adjust(db, body) {
   })
 }
 
+async function reconcileStock(db, body, staff) {
+  const { id,request,observed,count } = body
+  const kind = body.kind
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+  if (!validKey(id) || !validKey(request) || !['waste','recount'].includes(kind) || !reason || reason.length > 160 ||
+      !Number.isSafeInteger(count) || count < (kind === 'waste' ? 1 : 0) || count > 10000000 ||
+      kind === 'recount' && (!Number.isSafeInteger(observed) || observed < 0)) fail('Check the stock count and reason.')
+  const stock = db.collection('inventory').doc(id)
+  const movement = db.collection('stockMovements').doc('count-' + request)
+  const fingerprint = hash(JSON.stringify([id,kind,observed ?? null,count,reason]))
+  return db.runTransaction(async tx => {
+    const [item, prior] = await tx.getAll(stock,movement)
+    if (prior.exists) {
+      if (prior.get('fingerprint') !== fingerprint) fail('That stock record has already been submitted.',409)
+      return { quantity:prior.get('quantity') }
+    }
+    if (!item.exists) fail('Ingredient not found.',404)
+    const before = item.get('quantity')
+    if (kind === 'recount' && before !== observed) fail('Stock moved since you opened the count. Refresh and recount first.',409)
+    const quantity = kind === 'waste' ? before - count : count
+    if (quantity < (item.get('reserved') ?? 0)) fail('This adjustment would use reserved stock.',409)
+    const at = Date.now()
+    tx.update(stock,{ quantity })
+    tx.create(movement,{ sku:id,kind,quantity,before,delta:quantity - before,reason,at,by:staff.username,fingerprint })
+    tx.create(db.collection('auditLogs').doc(),{action:kind,item:id,by:staff.username,at})
+    return { quantity }
+  })
+}
+
 async function saveCatalog(db, body, staff) {
   if (!validKey(body.id) || !['menu','inventory'].includes(body.collection)) fail('Enter a valid item code.')
   const name = typeof body.name === 'string' ? body.name.trim() : ''
@@ -229,17 +255,35 @@ async function saveCatalog(db, body, staff) {
       if (current.exists && current.get('unit') !== body.unit) fail('Stock units cannot change after creation.',409)
       fields = { name, unit:body.unit, low:body.low, ...(current.exists ? {} : { quantity:0 }) }
     } else {
-      const { category, price, description, image, available, recipe, prepMinutes, dietary, popular } = body
+      const { category, price, description, image, available, recipe, prepMinutes, dietary, popular, variants, addons } = body
       if (typeof category !== 'string' || !category.trim() || category.length > 60 || !Number.isSafeInteger(price) || price < 0 || price > 10000000 ||
           typeof description !== 'string' || description.length > 400 || typeof image !== 'string' || image.length > 1000 ||
-          (image && !image.startsWith('https://')) || typeof available !== 'boolean' || !recipe || typeof recipe !== 'object' || Array.isArray(recipe)) fail('Check the menu item details.')
+          (image && !image.startsWith('https://') && image !== '/terrace-food-hero.png') || typeof available !== 'boolean' || !recipe || typeof recipe !== 'object' || Array.isArray(recipe)) fail('Check the menu item details.')
       const ingredients = Object.entries(recipe)
       if (!ingredients.length || ingredients.length > 20 || ingredients.some(([id, amount]) => !validKey(id) || !Number.isSafeInteger(amount) || amount < 1 || amount > 1000000)) fail('Enter valid recipe ingredients.')
-      const stock = await tx.getAll(...ingredients.map(([id]) => db.collection('inventory').doc(id)))
+      const optionIngredients = new Set()
+      const options = {}
+      for (const [field,values] of [['variants',variants],['addons',addons]]) {
+        if (values === undefined) continue
+        if (!Array.isArray(values) || values.length > 8) fail('A dish supports up to eight ' + field + '.')
+        const ids = new Set()
+        options[field] = values.map(option => {
+          if (!option || !validKey(option.id) || ids.has(option.id) || typeof option.name !== 'string' || !option.name.trim() || option.name.length > 60 ||
+              !Number.isSafeInteger(option.priceDelta) || option.priceDelta < 0 || option.priceDelta > 1000000 ||
+              !option.recipe || typeof option.recipe !== 'object' || Array.isArray(option.recipe)) fail('Check the ' + field + ' details.')
+          const components = Object.entries(option.recipe)
+          if (components.length > 12 || components.some(([sku,count]) => !validKey(sku) || !Number.isSafeInteger(count) || count < 1 || count > 1000000)) fail('Check the option ingredients.')
+          ids.add(option.id)
+          components.forEach(([sku]) => optionIngredients.add(sku))
+          return { id:option.id,name:option.name.trim(),priceDelta:option.priceDelta,recipe:option.recipe }
+        })
+      }
+      const skus = new Set([...ingredients.map(([id]) => id),...optionIngredients])
+      const stock = await tx.getAll(...[...skus].map(id => db.collection('inventory').doc(id)))
       if (stock.some(item => !item.exists)) fail('An ingredient code does not exist.')
       if (prepMinutes !== undefined && (!Number.isInteger(prepMinutes) || prepMinutes < 1 || prepMinutes > 180)) fail('Enter a preparation time from 1 to 180 minutes.')
       if (dietary !== undefined && !['vegetarian','vegan','non-vegetarian'].includes(dietary)) fail('Select a dietary classification.')
-      fields = { name, category:category.trim(), price, description, image, available, recipe,
+      fields = { name, category:category.trim(), price, description, image, available, recipe,...options,
         ...(prepMinutes !== undefined ? { prepMinutes } : {}), ...(dietary !== undefined ? { dietary } : {}), ...(typeof popular === 'boolean' ? { popular } : {}) }
     }
     if (current.exists) tx.update(ref,fields)
@@ -408,7 +452,7 @@ export default async function handler(req, res) {
   try {
     const query = new URL(req.url, 'http://localhost').searchParams
     const action = query.get('action')
-    const method = ['menu','track','staff','table','session','salesReport','overview','customers','customer','purchasing','posTables','demoTable','loyaltySettings'].includes(action) ? 'GET' : 'POST'
+    const method = ['menu','track','staff','table','session','salesReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
     if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
     if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
@@ -418,19 +462,30 @@ export default async function handler(req, res) {
     let result
     switch (action) {
       case 'menu': {
-        const [menu, inventory] = await Promise.all([db.collection('menu').get(), db.collection('inventory').get()])
+        const [menu, inventory, categories] = await Promise.all([
+          db.collection('menu').get(), db.collection('inventory').get(), db.collection('menuCategories').orderBy('position').get()
+        ])
         const stock = Object.fromEntries(rows(inventory).map(item => [item.id,item.quantity - (item.reserved ?? 0)]))
         result = {
-          demo:demoMode(),
-          menu:rows(menu).map(({recipe, available, foodCost, ...dish}) => ({ ...dish, available:available && Object.entries(recipe).every(([sku, count]) => (stock[sku] ?? 0) >= count) })),
+          categories:rows(categories).map(category => category.name),
+          menu:rows(menu).map(({recipe, available, foodCost, variants, addons, initialBatch, ...dish}) => ({
+            ...dish,
+            variants:(variants ?? []).map(({id,name,priceDelta}) => ({id,name,priceDelta})),
+            addons:(addons ?? []).map(({id,name,priceDelta}) => ({id,name,priceDelta})),
+            available:available && Object.entries(recipe).every(([sku, count]) => (stock[sku] ?? 0) >= count)
+          })),
           links:Object.fromEntries(['INSTAGRAM','FACEBOOK','YOUTUBE','GOOGLE_REVIEW'].map(key => [key, process.env[key + '_URL'] ?? '']))
         }
         break
       }
       case 'login': result = await login(db, req, res, body); break
-      case 'demoTable': result = demoTable(); break
       case 'logout': result = await logout(db, req, res); break
       case 'session': result = await staffFor(db, req); break
+      case 'restaurant': result = await restaurantDetails(db); break
+      case 'saveRestaurant': result = await saveRestaurant(db,body,await staffFor(db,req,['owner'])); break
+      case 'staffDirectory': await staffFor(db,req,['owner']); result = await staffDirectory(db); break
+      case 'saveStaff': result = await saveStaff(db,body,await staffFor(db,req,['owner'])); break
+      case 'audit': await staffFor(db,req,['owner']); result = await recentAudit(db); break
       case 'table': {
         const id = query.get('table')
         if (!validKey(id)) fail('Scan the QR code on your table to continue.')
@@ -455,6 +510,7 @@ export default async function handler(req, res) {
       case 'purchasing': await staffFor(db, req, operationalRoles); result = await purchasing(db); break
       case 'saveSupplier': result = await saveSupplier(db, body, await staffFor(db, req, operationalRoles)); break
       case 'receiveStock': result = await receiveStock(db, body, await staffFor(db, req, operationalRoles)); break
+      case 'reconcileStock': result = await reconcileStock(db,body,await staffFor(db,req,operationalRoles)); break
       case 'posTables': {
         await staffFor(db, req, [...operationalRoles,'cashier'])
         result = rows(await db.collection('tables').get()).filter(item => item.active && item.sessionUntil > Date.now()).map(({id,name,sessionId}) => ({id,name,sessionId}))
@@ -485,22 +541,26 @@ export default async function handler(req, res) {
         const manage = portal === 'admin'
         const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
         const orderList = db.collection('orders')
-        const [orders, inventory, movements, tables, catalog, recentPaid] = await Promise.all([
+        const [orders, inventory, movements, tables, catalog, recentPaid, floorOrders] = await Promise.all([
           statuses ? orderList.where('status','in',statuses).get() : orderList.orderBy('createdAt','desc').limit(100).get(),
           manage ? db.collection('inventory').get() : null,
           manage ? db.collection('stockMovements').orderBy('at','desc').limit(50).get() : null,
           manage || portal === 'waiter' ? db.collection('tables').get() : null,
           manage ? db.collection('menu').get() : null,
-          portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null
+          portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null,
+          manage || portal === 'waiter' ? orderList.where('status','in',['placed','accepted','preparing','ready','served']).get() : null
         ])
         const queue = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['ready','served'] }[portal]
-        result = { staff, demo:demoMode(), orders:[...rows(orders), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
+        result = { staff, orders:[...rows(orders), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
           if (portal === 'kitchen' || portal === 'waiter') {
             delete order.name
             delete order.payment
           }
           return order
-        }), catalog:catalog ? rows(catalog) : [], inventory:inventory ? rows(inventory) : [], movements:movements ? rows(movements) : [], tables:tables ? rows(tables).map(({id,name,active,sessionUntil}) => ({id,name,active,sessionUntil})) : [] }
+        }), catalog:catalog ? rows(catalog) : [], inventory:inventory ? rows(inventory) : [], movements:movements ? rows(movements) : [], tables:tables ? rows(tables).map(({id,name,active,sessionUntil,sessionId}) => {
+          const openOrders = sessionId && floorOrders ? rows(floorOrders).filter(order => order.sessionId === sessionId) : []
+          return {id,name,active,sessionUntil,orders:openOrders.map(({id,status,items,total,createdAt,requests}) => ({id,status,items,total,createdAt,requests}))}
+        }) : [] }
         break
       }
       case 'advance': result = await advance(db, body, await staffFor(db, req)); break

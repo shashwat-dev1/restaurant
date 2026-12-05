@@ -13,8 +13,8 @@ const emulator = process.env.FIRESTORE_EMULATOR_HOST
 const credential = process.env.FIREBASE_SERVICE_ACCOUNT ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT) : null
 const importToken = !emulator && process.env.DEMO_IMPORT_ACCESS_TOKEN
 if (emulator ? !/^(127\.0\.0\.1|localhost):\d+$/.test(emulator) || !project.startsWith('demo-')
-  : !project.startsWith('tasty-terrace-demo-') || (!importToken && credential?.project_id !== project)) {
-  throw new Error('Select a loopback demo emulator or a dedicated tasty-terrace-demo-* Firebase project.')
+  : process.env.INITIALIZE_PROJECT !== project || (!importToken && credential?.project_id !== project)) {
+  throw new Error('Select a loopback emulator or explicitly confirm the live project using INITIALIZE_PROJECT.')
 }
 const secret = process.env.DEMO_SEED_SECRET
 const password = process.env.DEMO_STAFF_PASSWORD
@@ -26,7 +26,7 @@ if (!emulator && (!process.env.RESTAURANT_URL || new URL(process.env.RESTAURANT_
 }
 if (!importToken) initializeApp({ projectId:project, ...(credential && !emulator ? { credential:cert(credential) } : {}) })
 const db = importToken ? null : getFirestore()
-const marker = db?.doc('demoMeta/presentation')
+const marker = db?.doc('initialData/bootstrap')
 const apiRoot = 'projects/' + project + '/databases/(default)/documents'
 async function importCall(path,body,acceptable = []) {
   const response = await fetch('https://firestore.googleapis.com/v1/' + apiRoot + path,{
@@ -50,7 +50,26 @@ function field(value) {
 }
 const fields = data => Object.fromEntries(Object.entries(data).map(([key,value]) => [key,field(value)]))
 const document = (path,data) => ({ name:apiRoot + '/' + path, fields:fields(data) })
+if (process.argv.includes('--export-initial')) {
+  if (!importToken || !process.env.INITIAL_EXPORT_FILE) throw new Error('An operator access token and INITIAL_EXPORT_FILE are required.')
+  const found = await importCall('/initialData/bootstrap',null,[404])
+  if (!found?.fields.complete.booleanValue) throw new Error('The selected database has no completed initializer.')
+  const collections = ['branches','tables','menuCategories','menu','customers','orders','inventory','suppliers','purchases',
+    'loyaltyAccounts','loyaltyVisits','loyaltyLedger','coupons','feedback','stockMovements']
+  const output = { project, exportedAt:new Date().toISOString(), documents:{} }
+  for (const id of collections) {
+    const data = await importCall(':runQuery',{ structuredQuery:{
+      from:[{ collectionId:id }],
+      where:{ fieldFilter:{ field:{fieldPath:'initialBatch'},op:'EQUAL',value:{stringValue:'restaurant-bootstrap-v2'} } }
+    } })
+    output.documents[id] = data.flatMap(row => row.document ? [row.document] : [])
+  }
+  await writeFile(resolve(process.env.INITIAL_EXPORT_FILE),JSON.stringify(output),{flag:'wx'})
+  console.log('Exported identified opening records. No records were modified.')
+  process.exit(0)
+}
 if (process.argv.includes('--reset')) {
+  if (!emulator) throw new Error('Hosted onboarding requires a reviewed backup and explicit record-level authorization.')
   if (importToken) throw new Error('Use a dedicated demo service account or a local emulator for reset.')
   if (process.env.DEMO_RESET_CONFIRM !== project) throw new Error('Confirm the exact demo project in DEMO_RESET_CONFIRM.')
   const markerExists = (await marker.get()).exists
@@ -61,13 +80,18 @@ if (process.argv.includes('--reset')) {
   for (const collection of collections) await db.recursiveDelete(db.collection(collection))
   await marker.delete()
 }
-const initialMarker = () => ({ anchor:Date.now(), complete:false, version:1,
+const initialMarker = () => ({ anchor:Date.now(), complete:false, version:2, progress:0,
   seedHash:createHash('sha256').update(secret).digest('hex') })
 async function hostedMarker() {
-  const existing = await importCall('/demoMeta/presentation',null,[404])
-  if (existing) return { anchor:Number(existing.fields.anchor.integerValue), complete:existing.fields.complete.booleanValue, seedHash:existing.fields.seedHash.stringValue }
+  const existing = await importCall('/initialData/bootstrap',null,[404])
+  if (existing) return { anchor:Number(existing.fields.anchor.integerValue), complete:existing.fields.complete.booleanValue,
+    seedHash:existing.fields.seedHash.stringValue, progress:Number(existing.fields.progress?.integerValue ?? 0) }
+  for (const collection of ['menu','tables','orders','customers','inventory','purchases','suppliers','settings','branches']) {
+    const listing = await importCall('/' + collection + '?pageSize=1')
+    if (listing.documents?.length) throw new Error('Initial data requires an empty ' + collection + ' collection.')
+  }
   const data = initialMarker()
-  await importCall(':commit',{ writes:[{ update:document('demoMeta/presentation',data),currentDocument:{exists:false} }] })
+  await importCall(':commit',{ writes:[{ update:document('initialData/bootstrap',data),currentDocument:{exists:false} }] })
   return data
 }
 const markerData = importToken ? await hostedMarker() : await db.runTransaction(async tx => {
@@ -101,17 +125,26 @@ for (let i = 0; i < 250; i++) {
   customers.push(customer)
   set('customers',id,customer)
 }
-set('branches','terrace-demo',{ name:'The Tasty Terrace', currency:'INR', timezone:'Asia/Kolkata', synthetic:true })
+set('branches','terrace',{ name:'The Tasty Terrace', currency:'INR', timezone:'Asia/Kolkata', synthetic:true })
+set('settings','restaurant',{ name:'The Tasty Terrace', address:'', phone:'', confirmationMinutes:5 })
 for (let i = 1; i <= 25; i++) {
   const id = String(i)
   set('tables',id,{ name:'Table ' + i, active:true, seats:i % 3 === 0 ? 6 : 4, tokenHash:createHash('sha256').update(tokenFor(id)).digest('hex'),
     sessionId:i <= 15 ? 'demo-active-' + id : null, sessionUntil:i <= 15 ? now + (emulator ? 1 : 14) * day : 0 })
 }
 categories.forEach(([name],index) => set('menuCategories',slug(name),{ name, position:index }))
-for (const dish of dishes) {
+for (const [index,dish] of dishes.entries()) {
   const foodCost = Object.entries(dish.recipe).reduce((sum,[sku,quantity]) => sum + stock[sku].unitCostPaise * quantity,0)
   const { id, ...details } = dish
-  set('menu',id,{ ...details, foodCost })
+  const variations = (index < 50 || id === 'paneer-tikka') ? {
+    variants:[{ id:'large', name:'Large portion', priceDelta:Math.round(dish.price * 0.45 / 100) * 100,
+      recipe:Object.fromEntries(Object.entries(dish.recipe).map(([sku,count]) => [sku,Math.ceil(count / 2)])) }]
+  } : {}
+  const addons = ['paneer-tikka','paneer-butter-masala','dal-makhani','jeera-rice'].includes(id) ? {
+    addons:[{ id:'extra-paneer', name:'Extra paneer', priceDelta:4900, recipe:{paneer:45} }]
+  } : {}
+  set('menu',id,{ ...details, ...variations, ...addons, foodCost,
+    ...(id === 'paneer-tikka' ? { image:'/terrace-food-hero.png' } : {}) })
 }
 const supplierNames = ['Western Produce','City Dairy','Saffron Pantry','Valley Grains','Fresh Leaf','Orchard Drinks','Grove Baking','Market Spices','Metro Frozen','Pulse Traders','Terrace Disposables','Coastal Oils']
 supplierNames.forEach((name,i) => set('suppliers','supplier-' + (i + 1),{ name:name + ' · Demo', synthetic:true }))
@@ -192,26 +225,37 @@ for (const [index,sku] of ingredients.entries()) {
 if (!markerData.complete) {
   for (let i = 0; i < 15; i++) {
     const role = roles[i % roles.length]
-    const username = 'demo-' + role + (i >= roles.length ? '-' + (Math.floor(i / roles.length) + 1) : '')
-    const rolePassword = process.env['DEMO_' + role.toUpperCase() + '_PASSWORD'] ?? password
+    const baseName = role === 'owner' ? 'admin' : role
+    const username = process.env.INITIAL_STAFF_NAMES === 'standard'
+      ? baseName + (i >= roles.length ? '-' + (Math.floor(i / roles.length) + 1) : '')
+      : 'demo-' + role + (i >= roles.length ? '-' + (Math.floor(i / roles.length) + 1) : '')
+    const rolePassword = i >= roles.length
+      ? createHmac('sha256',secret).update('inactive-staff:' + username).digest('base64url')
+      : process.env['DEMO_' + role.toUpperCase() + '_PASSWORD'] ?? password
     if (rolePassword.length < 14 || rolePassword.length > 128) throw new Error('Invalid demo role password length.')
-    set('staffUsers',username,{ ...(await passwordRecord(rolePassword)), role, active:true, synthetic:true })
+    set('staffUsers',username,{ ...(await passwordRecord(rolePassword)), role, active:i < roles.length, synthetic:true })
   }
   const entries = [...rows]
-  for (let i = 0; i < entries.length; i += 350) {
+  for (let i = markerData.progress ?? 0; i < entries.length; i += 350) {
     const page = entries.slice(i,i + 350)
-    if (importToken) await importCall(':commit',{ writes:page.map(([path,data]) => ({ update:document(path,data) })) })
+    const progress = { ...markerData, progress:i + page.length }
+    const tagged = page.map(([path,data]) => [path,{ ...data, initialBatch:'restaurant-bootstrap-v2' }])
+    if (importToken) await importCall(':commit',{ writes:[
+      ...tagged.map(([path,data]) => ({ update:document(path,data), currentDocument:{exists:false} })),
+      { update:document('initialData/bootstrap',progress) }
+    ] })
     else {
       const batch = db.batch()
-      for (const [path,data] of page) batch.set(db.doc(path),data)
+      for (const [path,data] of tagged) batch.create(db.doc(path),data)
+      batch.set(marker,progress)
       await batch.commit()
     }
   }
   const finished = { complete:true, finishedAt:Date.now() }
-  if (importToken) await importCall(':commit',{ writes:[{ update:document('demoMeta/presentation',{...markerData,...finished}) }] })
+  if (importToken) await importCall(':commit',{ writes:[{ update:document('initialData/bootstrap',{...markerData,progress:entries.length,...finished}) }] })
   else await marker.update(finished)
   console.log('Seeded ' + entries.length + ' documents.')
-} else console.log('Demo is already initialized. Operational records were preserved.')
+} else console.log('Initial records already exist. Operational records were preserved.')
 
 const origin = process.env.RESTAURANT_URL ?? 'http://localhost:3090'
 const out = resolve(process.env.DEMO_OUTPUT_DIR ?? 'demo-output')
