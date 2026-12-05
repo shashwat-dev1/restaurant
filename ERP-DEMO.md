@@ -55,7 +55,7 @@ The generated Table 14 QR is in DEMO_OUTPUT_DIR, defaulting to demo-output in th
 ## Restaurant onboarding
 
 1. Sign in as an owner. Export or back up Firestore before any cleanup. Test restoring the backup in an isolated scratch project and compare order totals and stock ledger balances.
-2. Stop new orders, settle open checks and close dining sessions. Export a list of records tagged with the initial batch. Review new orders, purchase receipts and ledger entries separately because the tag identifies the initial seed only. Staff can create additional fictional transactions while presenting the application, and a missing tag is not evidence that a transaction is real or fictional.
+2. Stop new orders, settle open checks and close dining sessions. With the same operator project confirmation used for setup, set `INITIAL_EXPORT_FILE` to a new private path and run `node scripts/initialize-restaurant.js --export-initial`. Review new orders, purchase receipts and ledger entries separately because the tag identifies the initial seed only. Staff can create additional fictional transactions while presenting the application, and a missing tag is not evidence that a transaction is real or fictional.
 3. Obtain explicit approval for the exact record set before any deletion. Preserve settings, role definitions, existing staff identities and genuine transactions. If a genuine transaction refers to a fictional stock item, table or customer, reconcile that dependency before removing the source record. Hosted initialization has no destructive reset command.
 4. Update restaurant identity under **Restaurant settings**. Configure tables and rotate their QR codes, edit menu and recipes, enter opening stock, and check configured loyalty milestones.
 5. Create and test named staff memberships. Disable the initial users or reset their passwords from **Staff and permissions**. A reset makes existing sessions for that account invalid.
@@ -65,10 +65,22 @@ The generated Table 14 QR is in DEMO_OUTPUT_DIR, defaulting to demo-output in th
 
 Run `npm.cmd test`, `node --check` on JavaScript, and the browser checklist in `scripts/erp-browser-check.py` against a disposable emulator. Optional tax integration, split or combined bills, refunds, table transfers, secure returning-guest verification, full campaign targeting, advanced data exports and remaining culinary photography require further work. Staff screens poll the centralized database.
 
+The browser suite passed in five independent role sessions. It covers a two-dish Table 14 checkout, preparation and recipe deduction, tracking, games, waiter service, bill request, test payment recording, feedback, CRM and coupon redemption on a customized follow-up order. It checks eight viewport widths from 360 to 1920 px. Separate API tests checked staff account activation and revocation, settings permissions, stock recount conflicts, and duplicate wastage submissions.
+
+| Area | State |
+| --- | --- |
+| QR menu, portions, add-ons, per-dish instructions, cart and live order tracking | Implemented and tested. One configuration per dish per cart. |
+| POS, floor, kitchen and waiter | Table entry, open session detail, kitchen transitions and readiness, service requests, manual payment and printable receipts. Advanced billing and table transfers are open. |
+| Menu and stock | Ingredient-level recipes, availability, reservations, consumption, receipts, wastage and physical counts. Full purchasing and expiry workflows are open. |
+| Admin and CRM | Staff roles, disable and password reset, restaurant details, audit, customer directory and private profile economics. Advanced segments and marketing automation are open. |
+| Deployment | Canonical restaurant project. Bootstrap uses the existing Firestore database and creates only absent records. |
+| Onboarding | Read-only export of tagged opening records and a documented, approval-based cleanup. Hosted deletion is intentionally unavailable in the initializer. |
+
 ## References
 
 - [Petpooja QR ordering](https://www.petpooja.com/poss/scan-and-order) and [kitchen display](https://www.petpooja.com/poss/kitchen-display-system)
 - [Square restaurant POS workflows](https://squareup.com/us/en/point-of-sale/restaurants/pricing)
+- [Toast device roles and order modes](https://doc.toasttab.com/doc/platformguide/adminConfigureDevice.html)
 - [Swiggy menu information and item customization](https://mcp.swiggy.com/builders/docs/reference/food/get_restaurant_menu/)
 - [Linear workspace navigation](https://linear.app/changelog/2024-12-18-personalized-sidebar)
 - [Stripe dashboard search](https://docs.stripe.com/dashboard/search)

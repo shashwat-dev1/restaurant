@@ -70,6 +70,9 @@ with sync_playwright() as p:
     guest.locator('.card').filter(has=guest.get_by_role('heading',name='Paneer Tikka',exact=True)).get_by_role('button',name='Add',exact=True).click()
     capture('dish-customization',guest)
     guest.get_by_role('button',name=re.compile('^Add to order')).click()
+    guest.locator('#search').fill('Jeera Rice')
+    guest.locator('.card').filter(has=guest.get_by_role('heading',name='Jeera Rice',exact=True)).get_by_role('button',name='Add',exact=True).click()
+    guest.get_by_role('button',name=re.compile('^Add to order')).click()
     guest.locator('#cartDock').click()
     guest.get_by_text('Table 14',exact=True).wait_for()
     capture('cart',guest)
@@ -121,13 +124,13 @@ with sync_playwright() as p:
     admin.locator('#customerResults .ledger-row').filter(has_text=guest_name).get_by_role('button',name='View profile').click()
     admin.locator('#customerDetail').get_by_text('Lifetime spending').wait_for()
     capture('customer-profile',admin)
-    assert '279' in admin.locator('#customerDetail').inner_text()
+    assert '428' in admin.locator('#customerDetail').inner_text()
     stranger_ctx,stranger=open_page(390)
     stranger.goto(guest.url,wait_until='domcontentloaded')
     stranger.locator('#tracking').get_by_text('Order not found.').wait_for()
     api_customer=admin_ctx.request.get(base+'/api?action=customers',params={'search':guest_name}).json()['customers'][0]
     crm=admin_ctx.request.get(base+'/api?action=customer&id='+api_customer['id']).json()
-    assert crm['spend'] == 27900 and crm['visits'] == 1
+    assert crm['spend'] == 42800 and crm['visits'] == 1
     assert kitchen_ctx.request.get(base+'/api?action=overview').status == 403
     assert guest_ctx.request.get(base+'/api?action=staff').status == 401
     coupon=guest.evaluate("JSON.parse(sessionStorage.getItem('terraceCoupon'))")
