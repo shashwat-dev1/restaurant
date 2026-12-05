@@ -42,10 +42,35 @@ export async function login(db, req, res, body) {
   const guess = await derive(password, user?.salt ?? 'invalid-user-salt', 64)
   const expected = Buffer.from(user?.hash ?? '00'.repeat(64), 'hex')
   if (!timingSafeEqual(guess, expected) || !user?.active || !roles.includes(user.role)) fail('Invalid username or password.', 401)
+  return issueSession(db,res,username,user,lifetime)
+}
+
+async function issueSession(db,res,username,user,duration) {
   const token = randomBytes(32).toString('hex')
-  await db.doc('staffSessions/' + digest(token)).create({ username, passwordHash:user.hash, expiresAt:new Date(Date.now() + lifetime) })
-  res.setHeader('Set-Cookie', cookie(token, lifetime / 1000))
+  await db.doc('staffSessions/' + digest(token)).create({ username, passwordHash:user.hash, expiresAt:new Date(Date.now() + duration) })
+  res.setHeader('Set-Cookie', cookie(token, duration / 1000))
   return { username, role:user.role }
+}
+
+export async function demoLogin(db,req,res,body) {
+  if (process.env.PUBLIC_STAFF_DEMO !== 'true') fail('Demo sign-in is unavailable.',403)
+  const demoRoles = { admin:'manager', kitchen:'kitchen', cashier:'cashier', waiter:'waiter' }
+  if (!Object.hasOwn(demoRoles,body.portal)) fail('Choose a demo portal.')
+  const username = 'demo-' + body.portal
+  const now = Date.now()
+  const minute = Math.floor(now / 60000)
+  const ip = req.headers['x-real-ip'] ?? req.socket?.remoteAddress ?? 'unknown'
+  const limit = db.doc('staffRate/' + digest('public-demo:' + ip + ':' + minute))
+  const user = await db.runTransaction(async tx => {
+    const [attempts, account] = await tx.getAll(limit, db.doc('staffUsers/' + username))
+    const count = attempts.get('count') ?? 0
+    if (count >= 12) fail('Too many attempts. Try again in a minute.',429)
+    const record = account.data()
+    if (!record?.active || record.role !== demoRoles[body.portal]) fail('Demo sign-in is unavailable.',403)
+    tx.set(limit,{ count:count + 1, expiresAt:new Date((minute + 2) * 60000) })
+    return record
+  })
+  return issueSession(db,res,username,user,60 * 60 * 1000)
 }
 export async function logout(db, req, res) {
   await sessionRef(db, req)?.delete()

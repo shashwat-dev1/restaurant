@@ -3,7 +3,7 @@ import { initializeApp, cert, getApps } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import QRCode from 'qrcode'
 import { validPhone, validKey, nextStatus, fail, makeOrder } from '../domain.js'
-import { login, logout, staffFor } from '../staff-auth.js'
+import { login, logout, staffFor, demoLogin } from '../staff-auth.js'
 
 function database() {
   if (!getApps().length) {
@@ -298,6 +298,7 @@ export default async function handler(req, res) {
         }
         break
       }
+      case 'demoLogin': result = await demoLogin(db, req, res, body); break
       case 'login': result = await login(db, req, res, body); break
       case 'logout': result = await logout(db, req, res); break
       case 'session': result = await staffFor(db, req); break
