@@ -4,12 +4,21 @@ export const currency = amount => new Intl.NumberFormat('en-IN',{style:'currency
 const statuses = { placed:'Placed', accepted:'Accepted', preparing:'Preparing', ready:'Ready', served:'Served', paid:'Paid', cancelled:'Cancelled' }
 const next = { placed:'accepted', accepted:'preparing', preparing:'ready', ready:'served', served:'paid' }
 export async function api(action, body, extra = '') {
-  const res = await fetch('/api?action=' + action + extra, {
-    method:body ? 'POST' : 'GET',
-    headers:{ 'Content-Type':'application/json',  },
-    body:body ? JSON.stringify(body) : undefined
-  })
-  const data = await res.json()
+  let res
+  try {
+    res = await fetch('/api?action=' + action + extra, {
+      method:body ? 'POST' : 'GET',
+      headers:{ 'Content-Type':'application/json' },
+      body:body ? JSON.stringify(body) : undefined,
+      ...(action === 'login' ? {signal:AbortSignal.timeout(12000)} : {})
+    })
+  } catch (error) {
+    if (action === 'login') throw new Error(error.name === 'TimeoutError'
+      ? 'Sign-in took too long. Try again in a moment.'
+      : 'Couldn’t reach the sign-in service. Check your connection and try again.')
+    throw error
+  }
+  const data = await res.json().catch(() => ({error:'The service is temporarily unavailable. Try again in a moment.'}))
   if (!res.ok) throw Object.assign(new Error(data.error),{status:res.status})
   return data
 }
@@ -77,13 +86,17 @@ function notifyNewTickets(orders) {
 get('staffForm').hidden = !atLogin
 get('portalTitle').textContent = atLogin ? 'Staff sign-in' : titles[portal]
 
-export async function refreshStaff() {
+let lastDesk
+export async function refreshStaff(scope) {
   if (updating || atLogin) return
   updating = true
   try {
-    const db = await api('staff',null,'&portal=' + portal)
+    const partial = lastDesk && ['orders','tables'].includes(scope)
+    const update = await api('staff',null,'&portal=' + portal + (partial ? '&scope=' + scope : ''))
+    const db = partial ? {...lastDesk,staff:update.staff,[scope]:update[scope]} : update
     if (!portals[portal]?.includes(db.staff.role)) throw new Error('You do not have access to this portal.')
     active = true
+    lastDesk = db
     document.dispatchEvent(new CustomEvent('staff-data',{detail:db}))
     notifyNewTickets(db.orders)
     renderTables(db.tables)
@@ -284,12 +297,47 @@ function renderTables(tables) {
 get('closeTableDialog').onclick = () => get('tableDialog').close()
 get('staffForm').onsubmit = async event => {
   event.preventDefault()
+  const form = event.currentTarget
+  const submit = form.querySelector('[type=submit]')
+  if (submit.disabled) return
+  const message = get('staffMessage')
+  const username = get('username').value
+  const password = get('key').value
+  submit.disabled = true
+  submit.textContent = 'Signing in…'
+  message.textContent = ''
   try {
-    const user = await api('login',{username:get('username').value,password:get('key').value})
+    const user = await api('login',{username,password})
+    if (get('saveStaffLogin').checked && window.PasswordCredential && navigator.credentials?.store) {
+      try { void navigator.credentials.store(new PasswordCredential({id:user.username,password})).catch(() => {}) } catch {}
+    }
     const requested = sessionStorage.getItem('staffDestination')
     const rolePortal = { owner:'/admin', manager:'/admin', kitchen:'/kitchen', cashier:'/cashier', waiter:'/waiter' }
     location.replace(portals[requested?.slice(1)]?.includes(user.role) ? requested : rolePortal[user.role])
-  } catch (error) { get('staffMessage').textContent = error.message }
+  } catch (error) {
+    message.textContent = error.message
+    message.scrollIntoView({block:'nearest'})
+  } finally {
+    submit.disabled = false
+    submit.textContent = 'Sign in'
+  }
+}
+get('quickFillStaff').onclick = async () => {
+  const username = get('username')
+  const message = get('staffMessage')
+  try {
+    const credential = window.PasswordCredential && await navigator.credentials?.get({password:true,mediation:'optional'})
+    if (credential?.type === 'password') {
+      username.value = credential.id
+      get('key').value = credential.password
+      message.textContent = 'Saved login filled. Select Sign in to continue.'
+      return
+    }
+  } catch {}
+  const destination = sessionStorage.getItem('staffDestination')?.slice(1)
+  if (!username.value && ['admin','kitchen','cashier','waiter'].includes(destination)) username.value = destination
+  get('key').focus()
+  message.textContent = 'Choose a saved password in your browser, or enter it and select Save this login.'
 }
 get('logout').onclick = async () => {
   try { await api('logout',{}); location.replace(loginRoute) }
@@ -305,8 +353,10 @@ if (!atLogin) {
   refreshStaff()
   setInterval(() => {
     if (!document.hidden && (!get('ordersPanel').hidden || !get('tablesPanel').hidden) &&
-        !document.querySelector('dialog[open]') && !document.activeElement?.matches('input,textarea,select')) refreshStaff()
-  },5000)
+        !document.querySelector('dialog[open]') && !document.activeElement?.matches('input,textarea,select')) {
+      refreshStaff(get('ordersPanel').hidden ? 'tables' : 'orders')
+    }
+  },{admin:45000,kitchen:12000,cashier:25000,waiter:18000}[portal] ?? 25000)
 }
 
 let catalog = []

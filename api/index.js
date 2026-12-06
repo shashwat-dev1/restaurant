@@ -589,26 +589,32 @@ export default async function handler(req, res) {
         if (!Object.hasOwn(permissions,portal)) fail('Unknown portal.', 404)
         const staff = await staffFor(db, req, permissions[portal])
         const manage = portal === 'admin'
+        const scope = query.get('scope')
+        const full = scope !== 'orders' && scope !== 'tables'
+        const readOrders = scope !== 'tables'
+        const readTables = (full || scope === 'tables') && (manage || portal === 'waiter')
         const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
         const orderList = db.collection('orders')
         const [orders, inventory, movements, tables, catalog, recentPaid, floorOrders] = await Promise.all([
-          statuses ? orderList.where('status','in',statuses).get() : orderList.orderBy('createdAt','desc').limit(100).get(),
-          manage ? db.collection('inventory').get() : null,
-          manage ? db.collection('stockMovements').orderBy('at','desc').limit(50).get() : null,
-          manage || portal === 'waiter' ? db.collection('tables').get() : null,
-          manage ? db.collection('menu').get() : null,
-          portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null,
-          manage || portal === 'waiter' ? orderList.where('status','in',['placed','accepted','preparing','ready','served']).get() : null
+          readOrders ? (statuses ? orderList.where('status','in',statuses).get() : orderList.orderBy('createdAt','desc').limit(100).get()) : null,
+          manage && full ? db.collection('inventory').get() : null,
+          manage && full ? db.collection('stockMovements').orderBy('at','desc').limit(50).get() : null,
+          readTables ? db.collection('tables').get() : null,
+          manage && full ? db.collection('menu').get() : null,
+          readOrders && portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null,
+          readTables && !(portal === 'waiter' && readOrders) ? orderList.where('status','in',['placed','accepted','preparing','ready','served']).get() : null
         ])
         const queue = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['ready','served'] }[portal]
-        result = { staff, orders:[...rows(orders), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
+        const floor = floorOrders ?? (portal === 'waiter' ? orders : null)
+        const floorTickets = floor ? rows(floor) : []
+        result = { staff, orders:[...(orders ? rows(orders) : []), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
           if (portal === 'kitchen' || portal === 'waiter') {
             delete order.name
             delete order.payment
           }
           return order
         }), catalog:catalog ? rows(catalog) : [], inventory:inventory ? rows(inventory) : [], movements:movements ? rows(movements) : [], tables:tables ? rows(tables).map(({id,name,active,sessionUntil,sessionId}) => {
-          const openOrders = sessionId && floorOrders ? rows(floorOrders).filter(order => order.sessionId === sessionId) : []
+          const openOrders = sessionId ? floorTickets.filter(order => order.sessionId === sessionId) : []
           return {id,name,active,sessionUntil,...(manage ? {sessionId} : {}),orders:openOrders.map(({id,status,items,total,createdAt,requests}) => ({id,status,items,total,createdAt,requests}))}
         }) : [] }
         break
@@ -617,8 +623,16 @@ export default async function handler(req, res) {
       case 'adjust': await staffFor(db, req, operationalRoles); result = await adjust(db, body); break
       default: fail('Not found.', 404)
     }
+    if (action === 'menu' || action === 'restaurant') {
+      res.setHeader('Vercel-CDN-Cache-Control','public, s-maxage=30, stale-while-revalidate=60')
+    }
     res.status(200).json(result)
   } catch (error) {
+    if (!error.status && (error.code === 8 || error.code === 'RESOURCE_EXHAUSTED')) {
+      console.error('Firestore quota exhausted')
+      res.status(503).json({error:'The database has reached its usage limit. Try again after the quota resets.'})
+      return
+    }
     if (!error.status) console.error(error.code ?? error.name)
     res.status(error.status ?? 500).json({ error:error.status ? error.message : 'Service temporarily unavailable. Please retry.' })
   }

@@ -402,12 +402,14 @@ function orderCard(order) {
   return card
 }
 let tracking = false
+let terminalOrder = false
 async function refreshTracking() {
   const id = view === 'track' ? location.pathname.split('/').pop() : sessionStorage.getItem('lastOrder')
   if (tracking || !id || !['track','games'].includes(view)) return
   tracking = true
   try {
     const order = await api('track',null,'&id=' + encodeURIComponent(id),tracked[id])
+    terminalOrder = ['paid','cancelled'].includes(order.status)
     const ticket = orderCard(order)
     const heading = get('track').querySelector('h1')
     heading.textContent = order.status === 'placed' ? 'Order received' : order.status === 'paid' ? 'Thank you for dining with us' : 'Track your order'
@@ -463,7 +465,7 @@ async function refreshTracking() {
   } catch (error) { get('tracking').textContent = error.message }
   finally { tracking = false }
 }
-setInterval(refreshTracking,5000)
+setInterval(() => { if (!document.hidden && !terminalOrder) refreshTracking() },5000)
 refreshTracking()
 
 function tic() {
@@ -534,7 +536,7 @@ tic()
 memory()
 validateTable()
 if (['home','menu','cart'].includes(view) || query.has('table')) loadMenu()
-if (view === 'menu') setInterval(loadMenu,30000)
+if (view === 'menu') setInterval(() => { if (!document.hidden) loadMenu() },30000)
 
 const moves = ['Rock','Paper','Scissors']
 let wins = 0

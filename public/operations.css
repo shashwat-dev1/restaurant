@@ -58,6 +58,8 @@
 .kitchen-lane article[data-status=placed]{border-left:4px solid #e2a042}
 .kitchen-lane article[data-status=preparing]{border-left:4px solid #20817a}
 #staffForm{background:white;border:1px solid #dce3e3;padding:24px;border-radius:9px}
+.save-login{display:flex;align-items:center;gap:8px;font-size:.9rem}
+.save-login input{min-height:auto}
 .sign-in main{width:min(100%,470px);margin:clamp(20px,8vh,82px) auto 0}
 .sign-in #staffForm{max-width:none}
 .sign-in #staffForm .primary{min-height:46px}
