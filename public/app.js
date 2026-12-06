@@ -536,7 +536,7 @@ tic()
 memory()
 validateTable()
 if (['home','menu','cart'].includes(view) || query.has('table')) loadMenu()
-if (view === 'menu') setInterval(() => { if (!document.hidden) loadMenu() },30000)
+if (view === 'menu') setInterval(() => { if (!document.hidden) loadMenu() },300000)
 
 const moves = ['Rock','Paper','Scissors']
 let wins = 0
