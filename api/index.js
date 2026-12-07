@@ -32,6 +32,7 @@ function checkTable(doc, token) {
   const table = doc.data()
   if (!table?.active) fail('This table is unavailable.', 409)
   if (table.tokenHash && (!token || (!equal(table.tokenHash, hash(token)) &&
+      !(token.startsWith('qr-') && equal(token,tableQrCredential(doc.id,table.tokenHash))) &&
       !(table.sessionId && token.startsWith('manual-') && equal(token,manualCredential(doc.id,table.sessionId)))))) fail('The table confirmation is invalid. Scan its QR or ask staff for the current code.',403)
   if (table.tokenHash && (!table.sessionId || table.sessionUntil <= Date.now())) fail('Ask your waiter to open this table.', 409)
   return table
@@ -485,15 +486,20 @@ async function changeTable(db, body, staff, req) {
     tx.create(db.collection('auditLogs').doc(), { action, table:body.id, by:staff.username, at:Date.now() })
     return { id:body.id }
   })
-  if (token) {
-    const hostname = process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_PROJECT_PRODUCTION_URL : process.env.VERCEL_URL
-    const origin = process.env.RESTAURANT_URL ?? (hostname ? 'https://' + hostname : 'http://' + req.headers.host)
-    const url = new URL('/menu',origin)
-    url.search = new URLSearchParams({table:body.id,token}).toString()
-    result.png = await QRCode.toDataURL(url.href,{width:1200,errorCorrectionLevel:'M'})
-    result.url = url.href
-  }
+  if (token) return { ...result, ...await tableQr(body.id,hash(token),req) }
   return result
+}
+
+function tableQrCredential(id, tokenHash) {
+  return 'qr-' + tableHmac('printed-table-qr',id,tokenHash)
+}
+
+async function tableQr(id, tokenHash, req) {
+  const hostname = process.env.VERCEL_ENV === 'production' ? process.env.VERCEL_PROJECT_PRODUCTION_URL : process.env.VERCEL_URL
+  const origin = process.env.RESTAURANT_URL ?? (hostname ? 'https://' + hostname : 'http://' + req.headers.host)
+  const url = new URL('/menu',origin)
+  url.search = new URLSearchParams({table:id,token:tableQrCredential(id,tokenHash)}).toString()
+  return { url:url.href, png:await QRCode.toDataURL(url.href,{width:1200,errorCorrectionLevel:'M'}) }
 }
 
 export default async function handler(req, res) {
@@ -501,7 +507,7 @@ export default async function handler(req, res) {
   try {
     const query = new URL(req.url, 'http://localhost').searchParams
     const action = query.get('action')
-    const method = ['menu','track','staff','table','staffTableCode','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
+    const method = ['menu','track','staff','table','staffTableQr','staffTableCode','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
     if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
     if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
@@ -544,6 +550,15 @@ export default async function handler(req, res) {
       }
       case 'changeTable': result = await changeTable(db, body, await staffFor(db, req, [...operationalRoles,'waiter']), req); break
       case 'confirmTableNumber': result = await confirmTableNumber(db,req,body); break
+      case 'staffTableQr': {
+        await staffFor(db,req,[...operationalRoles,'waiter'])
+        const id = query.get('table')
+        if (!id || !/^[1-9][0-9]{0,3}$/.test(id)) fail('Select a table.')
+        const table = (await db.collection('tables').doc(id).get()).data()
+        if (!table?.active || !table.tokenHash) fail('Activate the table to get its QR code.',409)
+        result = await tableQr(id,table.tokenHash,req)
+        break
+      }
       case 'staffTableCode': {
         await staffFor(db,req,[...operationalRoles,'waiter'])
         const id = query.get('table')

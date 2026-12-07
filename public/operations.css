@@ -169,3 +169,8 @@
 .operations .service-lane h3 {padding:0 0 9px;border-bottom:2px solid var(--desk-border);margin:0}
 .service-lane > p {padding:4px 0;margin:0;color:#62564b}
 @media(max-width:900px) {.service-board {grid-template-columns:1fr}}
+
+.table-qr {display:grid;justify-items:start;gap:8px;margin:12px 0}
+.table-qr img {width:min(100%,248px);height:auto;border:1px solid var(--desk-border);border-radius:8px}
+.table-qr p:empty {display:none}
+.table-qr a {color:var(--green);font-weight:700;padding:8px 0}

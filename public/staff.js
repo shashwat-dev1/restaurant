@@ -277,13 +277,39 @@ async function loadStaff(scope, conditional) {
   }
 }
 
+function qrDownload(id, png) {
+  const link = el('a','Download QR · Table ' + id)
+  link.href = png
+  link.download = 'tasty-terrace-table-' + id + '.png'
+  return link
+}
+function tableQrPreview(table) {
+  const section = el('div','')
+  section.className = 'table-qr'
+  const message = el('p','')
+  message.setAttribute('role','status')
+  const show = button('View table QR',async () => {
+    show.disabled = true
+    message.textContent = 'Loading QR…'
+    try {
+      const {png} = await api('staffTableQr',null,'&table=' + encodeURIComponent(table.id))
+      const image = el('img','')
+      image.src = png
+      image.alt = 'Ordering QR for ' + table.name
+      section.replaceChildren(image,qrDownload(table.id,png))
+    } catch (error) {
+      message.textContent = error.message
+      show.disabled = false
+    }
+  })
+  section.append(show,message)
+  return section
+}
 async function tableAction(id, operation) {
   try {
     const result = await api('changeTable',{id,operation})
     if (result.png) {
-      const download = el('a','Download QR · Table ' + id)
-      download.href = result.png
-      download.download = 'tasty-terrace-table-' + id + '.png'
+      const download = qrDownload(id,result.png)
       get('qrOutput').replaceChildren(download)
       download.click()
     }
@@ -344,6 +370,7 @@ function renderTables(tables) {
         dialog.close()
         await tableAction(table.id,operation)
       })
+      if (table.active) content.append(tableQrPreview(table))
       if (table.active) content.append(action(active ? 'Close session' : 'Open session',active ? 'close' : 'open'))
       if (active) content.append(button('Show guest code',async () => {
         let text = content.querySelector('[data-guest-code]')
