@@ -36,9 +36,11 @@ for (const control of get('workspaceNav').children) {
   control.onclick = () => selectPanel(control.dataset.panel)
 }
 document.addEventListener('staff-data',event => {
-  inventory = event.detail.inventory
-  options(get('stockCountForm').elements.id,inventory,'Select an ingredient')
-  showObservedStock()
+  if (event.detail.scope === 'full') {
+    inventory = event.detail.inventory
+    options(get('stockCountForm').elements.id,inventory,'Select an ingredient')
+    showObservedStock()
+  }
   if (portal === 'admin' && event.detail.staff.role === 'owner' && !availablePanels.includes('loyalty')) {
     availablePanels.push('loyalty','people','settings')
     for (const panel of ['loyalty','people','settings']) get('workspaceNav').querySelector('[data-panel=' + panel + ']').hidden = false
@@ -46,7 +48,12 @@ document.addEventListener('staff-data',event => {
   get('staffIdentity').textContent = event.detail.staff.username + ' · ' + event.detail.staff.role
   get('shiftDate').textContent = new Intl.DateTimeFormat('en-IN',{ dateStyle:'full',timeZone:'Asia/Kolkata' }).format(new Date())
   if (!activePanel) selectPanel(availablePanels[0])
-  if (activePanel === 'purchasing') setStockOptions()
+  if (activePanel === 'purchasing' && event.detail.scope === 'full') setStockOptions()
+})
+
+document.addEventListener('operations-change',() => {
+  if (activePanel === 'overview') loadOverview()
+  if (activePanel === 'pos') loadPOS(true)
 })
 
 function metric(label,value) {
@@ -155,18 +162,29 @@ function options(control, items, label) {
   control.replaceChildren(new Option(label,''),...items.map(item => new Option(item.name,item.id)))
   if (items.some(item => item.id === previous)) control.value = previous
 }
-async function loadPOS() {
+let posLoadVersion = 0
+async function loadPOS(tablesOnly = false) {
+  const version = ++posLoadVersion
   try {
-    const [tables,menu] = await Promise.all([api('posTables'),api('menu')])
-    posItems = menu.menu
+    const [tables,menu] = await Promise.all([api('posTables'),!tablesOnly || !posItems.length ? api('menu') : null])
+    if (version !== posLoadVersion) return
+    if (menu) posItems = menu.menu
     posTables = tables.sort((a,b) => a.name.localeCompare(b.name,undefined,{numeric:true}))
     const tableChoice = get('posForm').elements.table
     options(tableChoice,tables,'Select an open table')
-    get('posFloor').replaceChildren(...tables.map(table => button(table.name,() => {
-      tableChoice.value = table.id
-      for (const control of get('posFloor').children) control.setAttribute('aria-pressed',String(control.textContent === table.name))
-    })))
-    renderPOS()
+    get('posFloor').replaceChildren(...tables.map(table => {
+      const control = button(table.name,() => {
+        tableChoice.value = table.id
+        tableChoice.dispatchEvent(new Event('change'))
+      })
+      control.dataset.table = table.id
+      control.setAttribute('aria-pressed',String(table.id === tableChoice.value))
+      return control
+    }))
+    tableChoice.onchange = () => {
+      for (const control of get('posFloor').children) control.setAttribute('aria-pressed',String(control.dataset.table === tableChoice.value))
+    }
+    if (menu) renderPOS()
     if (!tables.length) get('posMessage').textContent = 'Open a table session to start.'
   } catch (error) { get('posMessage').textContent = error.message }
 }

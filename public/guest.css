@@ -108,3 +108,31 @@
 #tableScanner video{display:block;width:100%;max-height:42dvh;border-radius:8px;background:#111}
 #tableScanner summary{cursor:pointer;padding:8px 0;font-weight:700;color:var(--forest)}
 #tableScanner form{margin-top:4px}
+.guest {
+  --ivory:#fdf9f2;
+  --forest:#294c36;
+  --ink:#30241b;
+  --line:#e7dccc;
+  --accent:#962f17;
+}
+.guest .primary {background:#3b684a;border-color:#3b684a}
+.guest .hero .primary {background:var(--ivory);border-color:var(--ivory)}
+.guest #track {max-width:760px;margin-inline:auto}
+.guest #track h1 {margin-bottom:20px}
+.guest #trackingStatus:empty {display:none}
+.guest #trackingStatus {color:#852c18}
+.guest #tracking .guest-ticket {padding:clamp(16px,4vw,32px);background:#fffdf8}
+.guest .guest-ticket > header {position:static;background:transparent;display:flex;flex-flow:row wrap;padding:0 0 14px;gap:8px;border-bottom:1px solid var(--line)}
+.guest .guest-ticket > header strong {background:#ede8dc;color:#59412d;border-radius:24px;padding:5px 12px;font-size:.85rem}
+.guest-ticket-items {list-style:none;padding:0;margin:20px 0 0}
+.guest-ticket-items li {padding:10px 0;border-bottom:1px solid var(--line);font-weight:700}
+.guest-ticket-items small {display:block;font-weight:400;color:#68594a}
+.guest-ticket-total {display:flex;justify-content:space-between;gap:12px;padding:12px 0}
+.guest-ticket details {border-block:1px solid var(--line);padding:12px 0}
+.guest-ticket details summary {cursor:pointer}
+.guest-ticket-services {display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.guest-ticket-services h3 {flex-basis:100%;margin:0 0 3px}
+.guest #tracking .guest-ticket-services button {margin:0;background:#f8efe4;border-color:#e5d5c2}
+.guest .order-steps li[data-reached=true]:not([aria-current=step]) {background:#e6eee2;color:#294c36}
+
+.guest .checkout-total {background:#f4ecdf;border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin:4px 0}

@@ -83,16 +83,21 @@ with sync_playwright() as p:
     guest.get_by_role('button',name='Place order').click()
     guest.wait_for_url('**/order/*')
     id=urlparse(guest.url).path.split('/')[-1]
-    guest.locator('#tracking article > strong').get_by_text('Placed',exact=True).first.wait_for()
+    guest.locator('#tracking article > header > strong').get_by_text('Placed',exact=True).first.wait_for()
     capture('order-confirmation',guest)
+    guest.get_by_role('button',name='Request water',exact=True).click()
+    guest.get_by_role('button',name='Request water · Sent',exact=True).wait_for()
+    request=waiter.locator('#orders article').filter(has_text='Table 14').get_by_role('button',name='Resolve water request')
+    request.click()
+    guest.get_by_role('button',name='Request water',exact=True).wait_for()
     ticket=kitchen.locator('#orders article').filter(has_text='KOT '+id[-8:].upper())
     ticket.get_by_role('button',name='Accepted',exact=True).click()
-    guest.locator('#tracking article > strong').get_by_text('Accepted',exact=True).first.wait_for()
+    guest.locator('#tracking article > header > strong').get_by_text('Accepted',exact=True).first.wait_for()
     kitchen.once('dialog',lambda dialog:dialog.accept('15'))
     ticket.get_by_role('button',name='Set preparation estimate').click()
     guest.get_by_text('Kitchen estimate',exact=False).wait_for()
     ticket.get_by_role('button',name='Preparing',exact=True).click()
-    guest.locator('#tracking article > strong').get_by_text('Preparing',exact=True).first.wait_for()
+    guest.locator('#tracking article > header > strong').get_by_text('Preparing',exact=True).first.wait_for()
     assert stock()['quantity'] == before['quantity'] - 150
     guest.get_by_role('link',name='Play while you wait').click()
     guest.get_by_role('button',name='Rock',exact=True).click()
@@ -101,10 +106,10 @@ with sync_playwright() as p:
     guest.locator('#gameStatus a').click()
     capture('tracking',guest)
     ticket.get_by_role('button',name='Ready',exact=True).click()
-    guest.locator('#tracking article > strong').get_by_text('Ready',exact=True).first.wait_for()
+    guest.locator('#tracking article > header > strong').get_by_text('Ready',exact=True).first.wait_for()
     wt=waiter.locator('#orders article').filter(has_text='Table 14').filter(has_text='Paneer Tikka').filter(has=waiter.get_by_role('button',name='Served',exact=True))
     wt.first.get_by_role('button',name='Served',exact=True).click()
-    guest.locator('#tracking article > strong').get_by_text('Served',exact=True).first.wait_for()
+    guest.locator('#tracking article > header > strong').get_by_text('Served',exact=True).first.wait_for()
     guest.get_by_role('button',name='Request bill').click()
     live=cashier.locator('#orders article').filter(has_text=guest_name)
     live.get_by_text('Bill requested').wait_for()
@@ -114,7 +119,7 @@ with sync_playwright() as p:
     payment.get_by_label('Cash (₹)',exact=True).fill('0')
     payment.get_by_label('UPI (₹)',exact=True).fill(amount)
     payment.get_by_role('button',name='Confirm recorded payment').click()
-    guest.locator('#tracking article > strong').get_by_text('Paid',exact=True).first.wait_for()
+    guest.locator('#tracking article > header > strong').get_by_text('Paid',exact=True).first.wait_for()
     guest.get_by_role('button',name='Save next-visit offer').click()
     guest.locator('#serviceMessage').get_by_text('saved for a future visit',exact=False).wait_for()
     guest.locator('#feedback [name=food]').fill('5')
@@ -135,15 +140,25 @@ with sync_playwright() as p:
     api_customer=admin_ctx.request.get(base+'/api?action=customers',params={'search':guest_name}).json()['customers'][0]
     crm=admin_ctx.request.get(base+'/api?action=customer&id='+api_customer['id']).json()
     assert crm['spend'] == 42800 and crm['visits'] == 1
+    desk=admin_ctx.request.get(base+'/api',params={'action':'staff','scope':'orders'}).json()
+    assert any(order['id'] == id and order['status'] == 'paid' for order in desk['orders'])
+    unchanged=admin_ctx.request.get(base+'/api',params={'action':'staff','scope':'orders','since':desk['revision']}).json()
+    assert unchanged == {'unchanged':True,'revision':desk['revision']}
     assert kitchen_ctx.request.get(base+'/api?action=overview').status == 403
     assert guest_ctx.request.get(base+'/api?action=staff').status == 401
     coupon=guest.evaluate("JSON.parse(sessionStorage.getItem('terraceCoupon'))")
+    cashier.get_by_role('button',name='New order',exact=True).click()
+    cashier.locator('#posFloor button').first.wait_for()
     tab=admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'create'})
     if tab.status == 409:
         tab=admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'rotate'})
     assert tab.ok
     scan=urlparse(tab.json()['url'])
     assert admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'open'}).ok
+    floor_table=cashier.locator('#posFloor').get_by_role('button',name='Table 26',exact=True)
+    floor_table.wait_for()
+    floor_table.click()
+    assert cashier.locator('#posForm select[name=table]').input_value() == '26'
     guest.goto(base+scan.path+'?'+scan.query,wait_until='domcontentloaded')
     guest.get_by_text('Dine in · Table 26').wait_for()
     guest.locator('#search').fill('Paneer Tikka')
@@ -152,8 +167,8 @@ with sync_playwright() as p:
     guest.get_by_text('Extra paneer',exact=False).click()
     guest.get_by_role('button',name=re.compile('^Add to order')).click()
     guest.locator('#cartDock').click()
-    guest.get_by_role('button',name='Continue to checkout').click()
     guest.locator('#offerLabel input').check()
+    guest.get_by_role('button',name='Continue to checkout').click()
     guest.locator('#phone').fill(guest_number)
     guest.locator('#customer').fill(guest_name)
     guest.get_by_role('button',name='Place order').click()
@@ -166,5 +181,7 @@ with sync_playwright() as p:
     })
     assert cancelled.ok
     assert admin_ctx.request.post(base+'/api?action=changeTable',data={'id':'26','operation':'close'}).ok
+    floor_table.wait_for(state='detached')
+    assert not cashier.locator('#posForm select[name=table]').input_value()
     assert not errors,errors
 print('Browser checks passed with 5 independent role sessions, responsive screenshots across eight widths, and Table 14 checkout to recorded payment.')

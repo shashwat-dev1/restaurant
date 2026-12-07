@@ -37,7 +37,8 @@ async function api(action, body, extra = '', access) {
   const res = await fetch('/api?action=' + action + extra, {
     method:body ? 'POST' : 'GET',
     headers:{ 'Content-Type':'application/json', ...(access ? { Authorization:'Bearer ' + access } : {}) },
-    body:body ? JSON.stringify(body) : undefined
+    body:body ? JSON.stringify(body) : undefined,
+    ...(action === 'track' ? {signal:AbortSignal.timeout(12000)} : {})
   })
   const data = await res.json()
   if (!res.ok) throw new Error(data.error)
@@ -260,6 +261,7 @@ function renderCart() {
   if (!eligible) get('useOffer').checked = false
   else get('offerCopy').textContent = 'Apply your ' + currency(offer.amount) + ' next-visit offer'
   get('total').textContent = count ? currency(eligible && get('useOffer').checked ? Math.max(0,total - offer.amount) : total) : 'Your cart is empty.'
+  get('checkoutTotal').textContent = count ? get('total').textContent : ''
   get('continueCheckout').hidden = !count || checkoutOpen
   get('continueCheckout').disabled = !tableReady()
   get('tableGate').hidden = tableReady() || !count
@@ -391,7 +393,20 @@ get('checkout').onsubmit = async event => {
 }
 function orderCard(order) {
   const card = el('article','')
-  card.append(el('h2',order.table),el('strong',statuses[order.status]),el('p',order.items.map(item => item.quantity + ' × ' + item.name).join(', ')),el('p',currency(order.total)))
+  card.className = 'guest-ticket'
+  const header = el('header','')
+  header.append(el('h2',order.table),el('strong',statuses[order.status]))
+  const items = el('ul','')
+  items.className = 'guest-ticket-items'
+  for (const item of order.items) {
+    const line = el('li',item.quantity + ' × ' + item.name)
+    if (item.options?.length) line.append(el('small',item.options.join(' · ')))
+    items.append(line)
+  }
+  const total = el('div','')
+  total.className = 'guest-ticket-total'
+  total.append(el('span','Order total'),el('strong',currency(order.total)))
+  card.append(header,items,total)
   if (order.readyEstimate && ['placed','accepted','preparing'].includes(order.status)) {
     const remaining = Math.ceil((order.readyEstimate - Date.now()) / 60000)
     card.append(el('p',remaining > 0 ? 'Kitchen estimate · ' + remaining + ' min' : 'The kitchen is taking a little longer.'))
@@ -402,10 +417,15 @@ function orderCard(order) {
   return card
 }
 let tracking = false
+let trackingAgain = false
 let terminalOrder = false
-async function refreshTracking() {
+async function refreshTracking(afterAction = false) {
   const id = view === 'track' ? location.pathname.split('/').pop() : sessionStorage.getItem('lastOrder')
-  if (tracking || !id || !['track','games'].includes(view)) return
+  if (!id || !['track','games'].includes(view)) return
+  if (tracking) {
+    trackingAgain ||= afterAction
+    return
+  }
   tracking = true
   try {
     const order = await api('track',null,'&id=' + encodeURIComponent(id),tracked[id])
@@ -425,22 +445,29 @@ async function refreshTracking() {
       if (index === current) step.setAttribute('aria-current','step')
       flow.append(step)
     })
-    ticket.append(flow)
+    ticket.querySelector('header').after(flow)
     const timeline = el('ol','')
     timeline.className = 'timeline'
     for (const event of order.events) timeline.append(el('li',statuses[event.status] + ' · ' + new Date(event.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})))
-    ticket.append(timeline)
+    const activity = el('details','')
+    activity.open = !!get('tracking').querySelector('details[open]')
+    activity.append(el('summary','Order activity'),timeline)
+    ticket.append(activity)
     if (tracked[id] && !['paid','cancelled'].includes(order.status)) {
+      const services = el('div','')
+      services.className = 'guest-ticket-services'
+      services.append(el('h3','Need something?'))
       for (const [kind,label] of Object.entries({waiter:'Call waiter',water:'Request water',cutlery:'Request cutlery',bill:'Request bill'})) {
         if (kind === 'bill' && order.status !== 'served') continue
         const control = button(order.requests?.[kind]?.open ? label + ' · Sent' : label,async () => {
           control.disabled = true
-          try { await api('requestService',{ id,kind },'',tracked[id]); await refreshTracking() }
+          try { await api('requestService',{ id,kind },'',tracked[id]); await refreshTracking(true) }
           catch (error) { get('serviceMessage').textContent = error.message; control.disabled = false }
         })
         control.disabled = !!order.requests?.[kind]?.open
-        ticket.append(control)
+        services.append(control)
       }
+      ticket.append(services)
     }
     if (order.reward?.coupon && tracked[id]) {
       const claim = button(offer?.id === id ? 'Offer saved for a future visit' : 'Save next-visit offer',async () => {
@@ -450,22 +477,36 @@ async function refreshTracking() {
           offer = { ...result, session:sessionStorage.getItem('orderSession:' + id) }
           sessionStorage.setItem('terraceCoupon',JSON.stringify(offer))
           get('serviceMessage').textContent = currency(offer.amount) + ' saved for a future visit. Minimum order ' + currency(offer.minimum) + '.'
-          await refreshTracking()
+          await refreshTracking(true)
         } catch (error) { get('serviceMessage').textContent = error.message; claim.disabled = false }
       })
       claim.disabled = offer?.id === id
       ticket.append(claim)
     }
     get('tracking').replaceChildren(ticket)
+    if (get('trackingStatus')) get('trackingStatus').textContent = ''
     get('feedback').hidden = !(tracked[id] && ['served','paid'].includes(order.status) && !order.feedbackReceived)
     if (order.feedbackReceived && view === 'track') get('feedbackMessage').textContent = 'Thank you for your feedback.'
     const link = el('a', order.table + ' · ' + statuses[order.status])
     link.href = '/order/' + encodeURIComponent(id)
     get('gameStatus').replaceChildren(link)
-  } catch (error) { get('tracking').textContent = error.message }
-  finally { tracking = false }
+  } catch (error) {
+    if (get('tracking').children.length) get('trackingStatus').textContent = 'Order updates are temporarily unavailable. Retrying…'
+    else get('tracking').textContent = error.message
+  } finally {
+    tracking = false
+    if (trackingAgain) {
+      trackingAgain = false
+      refreshTracking()
+    }
+  }
 }
-setInterval(() => { if (!document.hidden && !terminalOrder) refreshTracking() },5000)
+function pollTracking() {
+  if (!document.hidden && !terminalOrder) refreshTracking()
+}
+setInterval(pollTracking,5000)
+document.addEventListener('visibilitychange',pollTracking)
+window.addEventListener('online',pollTracking)
 refreshTracking()
 
 function tic() {

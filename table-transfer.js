@@ -1,3 +1,4 @@
+import { signalOperations } from './operations-sync.js'
 import { fail, validKey } from './domain.js'
 
 const terminal = new Set(['paid','cancelled'])
@@ -31,6 +32,7 @@ export async function transferTable(db, body, staff) {
     const moving = sourceOrders.docs.filter(order => !terminal.has(order.get('status')))
     if (moving.some(order => order.get('tableId') !== from)) fail('The source tickets need reconciliation before transfer.',409)
     const at = Date.now()
+    signalOperations(tx,db)
     tx.update(source,{sessionId:null,sessionUntil:0})
     tx.update(target,{sessionId,sessionUntil:origin.sessionUntil})
     for (const ticket of moving) {

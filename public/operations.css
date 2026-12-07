@@ -84,3 +84,88 @@
 #inventoryReportRows th,#inventoryReportRows td{padding:9px 12px;border-bottom:1px solid var(--desk-border);text-align:right}
 #inventoryReportRows th:first-child,#inventoryReportRows td:first-child{text-align:left}
 @media print{body:has(#printed-bill)>:not(#printed-bill){display:none!important}#printed-bill{display:block;padding:16px;color:#000}}
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+.operations {
+  --desk-surface:#fffdf8;
+  --desk-border:#e6dccd;
+  --line:var(--desk-border);
+  --green:#3b684a;
+  --terracotta:#962f17;
+  min-height:100vh;
+  color:#2d2119;
+  background:#fdf9f2;
+  font-family:"Plus Jakarta Sans",sans-serif;
+}
+.operations > header {background:#2d2119;color:#fff8eb;border-bottom:3px solid #a54a29}
+.operations .brand,.operations #portalTitle,.operations .workspace-panel > h2,.operations .board-header h2,.operations .section-title h2 {
+  font-family:"Cormorant Garamond",Georgia,serif;
+  font-weight:700;
+}
+.operations .brand {font-size:clamp(1.55rem,3vw,2rem)}
+.operations main {max-width:1680px}
+.operations #portalTitle {font-size:clamp(2.1rem,4vw,3.4rem)}
+.operations .workspace-panel > h2,.operations .board-header h2,.operations .section-title h2 {font-size:clamp(1.9rem,3vw,2.65rem)}
+.operations .work-nav,.operations article,.operations .metrics > div,.operations .pos-work form,.operations #staffForm {
+  background:var(--desk-surface);
+  border-color:var(--desk-border);
+  border-radius:12px;
+}
+.operations .work-nav button:hover,.operations .work-nav button[aria-current=page] {background:#f4e4d8;color:#852c18}
+.operations .work-nav button[aria-current=page] {box-shadow:inset 3px 0 #a34529}
+.operations .shift-context {color:#62564b;flex-wrap:wrap}
+.shift-details {display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}
+#syncStatus::before {content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:#4c8157;vertical-align:middle}
+#syncStatus[data-offline=true]::before {background:#b85426}
+.operations .metrics > div {border-top:3px solid #a34529;padding:18px}
+.operations .metrics span {color:#655345}
+.operations .metrics strong {font-variant-numeric:tabular-nums}
+.operations .order-ticket {display:flex;flex-direction:column;align-items:flex-start;gap:8px;border-top:3px solid #b38547}
+.operations .order-ticket p,.operations .order-ticket h2,.operations .order-ticket ul {margin:0}
+.operations .order-ticket ul {width:100%;padding-left:1.15em}
+.operations .order-ticket li {padding:5px 0}
+.operations .order-ticket > strong {background:#f3e8da;color:#6d341f;border-radius:20px;padding:4px 10px;font-size:.78rem}
+.operations .order-ticket[data-status=ready],.operations .order-ticket[data-status=paid] {border-top-color:#458057}
+.operations .request-banner,.ticket-requests {color:#852c18;background:#f8e9dc;padding:8px;border-radius:8px;width:100%}
+.operations #posFloor {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr))}
+.operations #posFloor button {text-align:left;min-height:52px}
+.operations #posFloor button[aria-pressed=true] {background:#e3eddf;border:1px solid #679274;color:#294e35}
+.operations :focus-visible {outline:2px solid #a34529;outline-offset:3px}
+
+.operations[data-portal=kitchen]:not(.sign-in) {
+  --desk-surface:#24211d;
+  --desk-border:#514639;
+  --line:var(--desk-border);
+  background:#151310;
+  color:#fff1dd;
+  color-scheme:dark;
+}
+.operations[data-portal=kitchen] #desk {grid-template-columns:minmax(0,1fr)}
+.operations[data-portal=kitchen] .work-nav {position:static;display:flex;justify-content:space-between;align-items:center}
+.operations[data-portal=kitchen] .workspace-label {display:none}
+.operations[data-portal=kitchen] .shift-context {color:#d0bfa8}
+.operations[data-portal=kitchen] :is(button,input,select,textarea,dialog) {background:#302920;color:#fff4e4;border-color:#665541}
+.operations[data-portal=kitchen] .work-nav button[aria-current=page] {background:#493125;color:#ffe9ce}
+.operations[data-portal=kitchen] #orders .kitchen-lane {background:#1e1a16;border:1px solid var(--desk-border)}
+.operations[data-portal=kitchen] .kitchen-lane > h3 {font-weight:800;color:#f4dbba}
+.operations[data-portal=kitchen] .kitchen-lane h3 + p {padding:0 5px;color:#c7b49b}
+.operations[data-portal=kitchen] .order-ticket[data-status=placed] {border-left-color:#dca45b}
+.operations[data-portal=kitchen] .order-ticket[data-status=preparing] {border-left-color:#d07c49}
+.operations[data-portal=kitchen] .order-ticket[data-status=ready] {border-left:4px solid #79a77b}
+.operations[data-portal=kitchen] .low {color:#ffc099}
+@media(max-width:620px) {
+  .operations > header {position:static;gap:4px}
+  .operations > header nav {gap:0;width:100%;justify-content:space-between}
+  .operations > header nav a {padding-inline:5px}
+  .operations .section-title {align-items:flex-start;flex-wrap:wrap}
+}
+
+.service-board {
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:clamp(10px,2vw,22px);
+  align-items:start;
+}
+.service-lane {display:grid;gap:10px}
+.operations .service-lane h3 {padding:0 0 9px;border-bottom:2px solid var(--desk-border);margin:0}
+.service-lane > p {padding:4px 0;margin:0;color:#62564b}
+@media(max-width:900px) {.service-board {grid-template-columns:1fr}}

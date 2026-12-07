@@ -1,3 +1,4 @@
+import { signalOperations } from './operations-sync.js'
 import { createHash } from 'node:crypto'
 import { fail, validKey } from './domain.js'
 
@@ -38,6 +39,7 @@ export async function receiveStock(db, body, staff) {
     const oldQuantity = stock.get('quantity')
     const oldValue = oldQuantity * (stock.get('unitCostPaise') ?? 0)
     const at = Date.now()
+    signalOperations(tx,db)
     tx.update(item,{ quantity:oldQuantity + quantity, unitCostPaise:Math.round((oldValue + cost) / (oldQuantity + quantity)) })
     tx.create(receipt,{ supplierId,supplierName:vendor.get('name'),items:[{sku,quantity,cost}],total:cost,status:'received',receivedAt:at,by:staff.username,fingerprint })
     tx.create(db.collection('stockMovements').doc('receipt-' + id),{ sku, delta:quantity, reason:'purchase received', purchaseId:id, at, by:staff.username })

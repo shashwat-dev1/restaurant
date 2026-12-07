@@ -10,7 +10,8 @@ export async function api(action, body, extra = '') {
       method:body ? 'POST' : 'GET',
       headers:{ 'Content-Type':'application/json' },
       body:body ? JSON.stringify(body) : undefined,
-      ...(action === 'login' ? {signal:AbortSignal.timeout(12000)} : {})
+      ...(action === 'login' ? {signal:AbortSignal.timeout(12000)} :
+        action === 'staff' ? {signal:AbortSignal.timeout(20000)} : {})
     })
   } catch (error) {
     if (action === 'login') throw new Error(error.name === 'TimeoutError'
@@ -30,6 +31,7 @@ export function button(label, handler) {
 }
 function orderCard(order) {
   const card = el('article','')
+  card.className = 'order-ticket'
   card.append(el('h2',order.table),el('strong',statuses[order.status]))
   if (portal === 'kitchen') {
     const list = el('ul','')
@@ -58,8 +60,12 @@ const actions = { kitchen:['accepted','preparing','ready','cancelled'], cashier:
 const loginRoute = '/admin/login'
 export const atLogin = location.pathname === loginRoute
 document.body.classList.toggle('sign-in',atLogin)
+document.body.dataset.portal = portal
+const orderTitles = {admin:'Orders',kitchen:'Kitchen tickets',cashier:'Bills and payments',waiter:'Table service'}
+get('ordersPanel').querySelector('h2').textContent = orderTitles[portal] ?? 'Orders'
 let active = false
-let updating = false
+let currentRefresh
+let followUpRefresh
 let audio
 let knownTickets
 get('kitchenSound').hidden = portal !== 'kitchen'
@@ -87,83 +93,154 @@ get('staffForm').hidden = !atLogin
 get('portalTitle').textContent = atLogin ? 'Staff sign-in' : titles[portal]
 
 let lastDesk
-export async function refreshStaff(scope) {
-  if (updating || atLogin) return
-  updating = true
+const revisions = new Map()
+function updateTicketClocks() {
+  const now = Date.now()
+  for (const clock of get('orders').querySelectorAll('[data-placed-at]')) {
+    clock.textContent = Math.max(0,Math.floor((now - Number(clock.dataset.placedAt)) / 60000)) + ' min since order'
+  }
+  for (const clock of get('orders').querySelectorAll('[data-ready-at]')) {
+    const minutes = Math.ceil((Number(clock.dataset.readyAt) - now) / 60000)
+    clock.textContent = minutes > 0 ? minutes + ' min to estimated ready time' : 'Past estimate'
+    clock.classList.toggle('low',minutes <= 0)
+  }
+}
+function showSync(available) {
+  const status = get('syncStatus')
+  status.dataset.offline = String(!available)
+  status.textContent = available ? 'Checked ' + new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : 'Updates paused · retrying'
+}
+export function refreshStaff(scope, conditional = false) {
+  if (atLogin) return
+  if (currentRefresh) {
+    if (conditional) return currentRefresh
+    followUpRefresh ??= currentRefresh.then(() => {
+      followUpRefresh = undefined
+      return refreshStaff()
+    })
+    return followUpRefresh
+  }
+  currentRefresh = loadStaff(scope, conditional).finally(() => { currentRefresh = undefined })
+  return currentRefresh
+}
+async function loadStaff(scope, conditional) {
   try {
     const partial = lastDesk && ['orders','tables'].includes(scope)
-    const update = await api('staff',null,'&portal=' + portal + (partial ? '&scope=' + scope : ''))
-    const db = partial ? {...lastDesk,staff:update.staff,[scope]:update[scope]} : update
+    const key = partial ? scope : 'full'
+    const since = conditional && revisions.has(key) ? '&since=' + encodeURIComponent(revisions.get(key)) : ''
+    const update = await api('staff',null,'&portal=' + portal + (partial ? '&scope=' + scope : '') + since)
+    showSync(true)
+    if (update.unchanged) {
+      if (scope === 'tables') renderTables(lastDesk.tables)
+      return
+    }
+    const changed = lastDesk && lastDesk.revision !== update.revision
+    const db = partial ? {...lastDesk,staff:update.staff,revision:update.revision,[scope]:update[scope]} : update
+    revisions.set(key,update.revision)
+    if (!partial) {
+      revisions.set('orders',update.revision)
+      revisions.set('tables',update.revision)
+    }
     if (!portals[portal]?.includes(db.staff.role)) throw new Error('You do not have access to this portal.')
     active = true
     lastDesk = db
-    document.dispatchEvent(new CustomEvent('staff-data',{detail:db}))
-    notifyNewTickets(db.orders)
-    renderTables(db.tables)
-    updateCatalog(db.catalog)
+    document.dispatchEvent(new CustomEvent('staff-data',{detail:{...db,scope:key}}))
+    if (changed) document.dispatchEvent(new Event('operations-change'))
+    if (scope !== 'orders' || !partial) renderTables(db.tables)
+    if (!partial) updateCatalog(db.catalog)
     get('staffMessage').textContent = ''
     get('desk').hidden = false
-    get('orders').replaceChildren(...db.orders.map(order => {
-      const card = orderCard(order)
-      if (portal === 'kitchen') {
-        const minutes = Math.max(0,Math.floor((Date.now() - order.createdAt) / 60000))
-        card.append(el('p',minutes + ' min since order'))
-        if (order.readyEstimate && order.status !== 'ready') {
-          const eta = Math.ceil((order.readyEstimate - Date.now()) / 60000)
-          const estimate = el('p',eta > 0 ? eta + ' min to estimated ready time' : 'Past estimate')
-          if (eta <= 0) estimate.className = 'low'
-          card.append(estimate)
-        }
-        if (order.status !== 'ready') card.append(button('Set preparation estimate',async () => {
-          const value = prompt('Minutes until the order is ready')
-          if (!value) return
-          try { await api('updateEstimate',{id:order.id,minutes:Number(value)}); await refreshStaff() }
-          catch (error) { get('staffMessage').textContent = error.message }
-        }))
-      }
-      if (order.name) card.append(el('p',order.name))
-      card.dataset.status = order.status
-      if (portal === 'kitchen') card.prepend(el('p','KOT ' + order.id.slice(-8).toUpperCase()))
-      if (order.payment) card.append(el('p','Recorded by staff · ' + order.payment.method.toUpperCase()))
-      const change = target => button(target === 'paid' ? 'Record payment' : statuses[target], async () => {
-        const details = {}
-        if (target === 'cancelled') {
-          details.reason = prompt('Reason for cancellation')
-          if (!details.reason) return
-        }
-        if (target === 'paid') {
-          openPayment(order)
-          return
-        }
-        try { await api('advance',{ id:order.id, from:order.status, to:target, ...details }); await refreshStaff() }
-        catch (error) { get('staffMessage').textContent = error.message }
-      })
-      if (next[order.status] && (!actions[portal] || actions[portal].includes(next[order.status]))) card.append(change(next[order.status]))
-      if ((portal === 'admin' || portal === 'kitchen' && order.status !== 'ready') && ['placed','accepted','preparing','ready'].includes(order.status)) card.append(change('cancelled'))
-      if (portal === 'waiter' || portal === 'admin') {
-        for (const kind of ['waiter','water','cutlery']) if (order.requests?.[kind]?.open) {
-          card.append(button('Resolve ' + kind + ' request',async () => {
-            try { await api('acknowledgeService',{ id:order.id, kind }); await refreshStaff() }
+    if (!partial || scope === 'orders') {
+      notifyNewTickets(db.orders)
+      get('orders').replaceChildren(...db.orders.map(order => {
+        const card = orderCard(order)
+        if (portal === 'kitchen') {
+          const elapsed = el('p','')
+          elapsed.dataset.placedAt = order.createdAt
+          card.append(elapsed)
+          if (order.readyEstimate && order.status !== 'ready') {
+            const estimate = el('p','')
+            estimate.dataset.readyAt = order.readyEstimate
+            card.append(estimate)
+          }
+          if (order.status !== 'ready') card.append(button('Set preparation estimate',async () => {
+            const value = prompt('Minutes until the order is ready')
+            if (!value) return
+            try { await api('updateEstimate',{id:order.id,minutes:Number(value)}); await refreshStaff() }
             catch (error) { get('staffMessage').textContent = error.message }
           }))
         }
-      }
-      if (order.requests?.bill?.open && order.status === 'served') card.append(el('p','Bill requested'))
-      if (portal === 'cashier') card.append(button(order.payment ? 'Print receipt' : 'Print bill',() => printBill(order)))
-      return card
-    }))
-    if (portal === 'kitchen') {
-      const cards = [...get('orders').children]
-      get('orders').classList.add('kitchen-board')
-      get('orders').replaceChildren(...['placed','accepted','preparing','ready'].map(status => {
-        const column = el('section','')
-        column.className = 'kitchen-lane'
-        const tickets = cards.filter(card => card.dataset.status === status)
-        column.append(el('h3',statuses[status] + ' · ' + tickets.length),...tickets)
-        if (!tickets.length) column.append(el('p','No tickets'))
-        return column
+        if (order.name) card.append(el('p',order.name))
+        card.dataset.status = order.status
+        if (portal === 'kitchen') card.prepend(el('p','KOT ' + order.id.slice(-8).toUpperCase()))
+        if (order.payment) card.append(el('p','Recorded by staff · ' + order.payment.method.toUpperCase()))
+        const change = target => button(target === 'paid' ? 'Record payment' : statuses[target], async () => {
+          const details = {}
+          if (target === 'cancelled') {
+            details.reason = prompt('Reason for cancellation')
+            if (!details.reason) return
+          }
+          if (target === 'paid') {
+            openPayment(order)
+            return
+          }
+          try { await api('advance',{ id:order.id, from:order.status, to:target, ...details }); await refreshStaff() }
+          catch (error) { get('staffMessage').textContent = error.message }
+        })
+        if (next[order.status] && (!actions[portal] || actions[portal].includes(next[order.status]))) card.append(change(next[order.status]))
+        if ((portal === 'admin' || portal === 'kitchen' && order.status !== 'ready') && ['placed','accepted','preparing','ready'].includes(order.status)) card.append(change('cancelled'))
+        if (portal === 'waiter' || portal === 'admin') {
+          const requests = el('div','')
+          requests.className = 'ticket-requests'
+          for (const kind of ['waiter','water','cutlery']) if (order.requests?.[kind]?.open) {
+            requests.append(button('Resolve ' + kind + ' request',async () => {
+              try { await api('acknowledgeService',{ id:order.id, kind }); await refreshStaff() }
+              catch (error) { get('staffMessage').textContent = error.message }
+            }))
+          }
+          if (requests.children.length) card.append(requests)
+        }
+        if (order.requests?.bill?.open && order.status === 'served') card.append(Object.assign(el('p','Bill requested'),{className:'request-banner'}))
+        if (portal === 'cashier') card.append(button(order.payment ? 'Print receipt' : 'Print bill',() => printBill(order)))
+        return card
       }))
+      if (portal === 'kitchen') {
+        updateTicketClocks()
+        const cards = [...get('orders').children]
+        get('orders').classList.add('kitchen-board')
+        get('orders').replaceChildren(...['placed','accepted','preparing','ready'].map(status => {
+          const column = el('section','')
+          column.className = 'kitchen-lane'
+          const tickets = cards.filter(card => card.dataset.status === status).reverse()
+          column.append(el('h3',statuses[status] + ' · ' + tickets.length),...tickets)
+          if (!tickets.length) column.append(el('p','No tickets'))
+          return column
+        }))
+      }
+      if (portal === 'waiter' || portal === 'cashier') {
+        const cards = [...get('orders').children]
+        const lanes = portal === 'waiter'
+          ? [['Service requests', card => !!card.querySelector('.ticket-requests')],
+            ['Ready to serve', card => card.dataset.status === 'ready'],
+            ['Served', () => true]]
+          : [['Bills requested', card => !!card.querySelector('.request-banner')],
+            ['Awaiting payment', card => card.dataset.status === 'served'],
+            ['Recent receipts', () => true]]
+        const assigned = new Set()
+        get('orders').classList.add('service-board')
+        get('orders').replaceChildren(...lanes.map(([title, matches]) => {
+          const lane = el('section','')
+          lane.className = 'service-lane'
+          const tickets = cards.filter(card => !assigned.has(card) && matches(card))
+          tickets.forEach(card => assigned.add(card))
+          lane.append(el('h3',title),...tickets)
+          if (!tickets.length) lane.append(el('p','None'))
+          return lane
+        }))
+      }
+      if (portal === 'admin' && !db.orders.length) get('orders').append(el('p','No orders yet.'))
     }
+    if (partial) return
     get('stock').replaceChildren(...db.inventory.map(item => {
       const card = el('article','')
       const form = el('form','')
@@ -191,12 +268,13 @@ export async function refreshStaff(scope) {
     }))
     get('movements').replaceChildren(...db.movements.map(move => el('li',new Date(move.at).toLocaleString() + ' · ' + move.sku + ' · ' + (move.delta > 0 ? '+' : '') + move.delta + ' · ' + move.reason)))
   } catch (error) {
+    showSync(false)
     if (error.status === 401) {
       sessionStorage.setItem('staffDestination',location.pathname)
       location.replace(loginRoute)
     } else if (!active) get('desk').hidden = true
     get('staffMessage').textContent = error.message
-  } finally { updating = false }
+  }
 }
 
 async function tableAction(id, operation) {
@@ -348,15 +426,24 @@ get('createTable').onsubmit = event => {
   event.preventDefault()
   tableAction(get('tableNumber').value,'create')
 }
-get('refresh').onclick = refreshStaff
+get('refresh').onclick = () => refreshStaff()
 if (!atLogin) {
   refreshStaff()
-  setInterval(() => {
-    if (!document.hidden && (!get('ordersPanel').hidden || !get('tablesPanel').hidden) &&
-        !document.querySelector('dialog[open]') && !document.activeElement?.matches('input,textarea,select')) {
-      refreshStaff(get('ordersPanel').hidden ? 'tables' : 'orders')
+  function updateVisibleDesk() {
+    if (document.hidden || document.querySelector('dialog[open]')) return
+    if (!get('tablesPanel').hidden) refreshStaff('tables',true)
+    else if (!get('ordersPanel').hidden || !get('overviewPanel').hidden || !get('posPanel').hidden) {
+      refreshStaff('orders',true)
     }
-  },{admin:45000,kitchen:12000,cashier:25000,waiter:18000}[portal] ?? 25000)
+  }
+  if (portal === 'kitchen') setInterval(updateTicketClocks,15000)
+  setInterval(updateVisibleDesk,{admin:20000,kitchen:12000,cashier:15000,waiter:15000}[portal] ?? 20000)
+  // POS table eligibility changes when the session expires, even without a write.
+  setInterval(() => {
+    if (!document.hidden && !get('posPanel').hidden) document.dispatchEvent(new Event('operations-change'))
+  },60000)
+  document.addEventListener('visibilitychange',updateVisibleDesk)
+  window.addEventListener('online',updateVisibleDesk)
 }
 
 let catalog = []

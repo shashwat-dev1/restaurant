@@ -8,6 +8,7 @@ import { overview, customerDirectory, customerProfile, inventoryReport } from '.
 import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
 import { recentAudit, restaurantDetails, saveRestaurant, saveStaff, staffDirectory } from '../administration.js'
 import { preparePayment, samePayment } from '../billing.js'
+import { signalOperations } from '../operations-sync.js'
 import { transferTable } from '../table-transfer.js'
 
 function database() {
@@ -150,6 +151,7 @@ async function place(db, body, operator) {
     }
     if (!customer.exists) tx.create(profileRef, { name, createdAt:Date.now(),
       phone:body.phone })
+    signalOperations(tx,db)
     tx.create(orderRef, { ...order, customerId, name, note, table:dining.name, tableId:table.id, sessionId:dining.sessionId ?? null, fingerprint, protectedTracking:true, stockState:'reserved', status:'placed', createdAt:Date.now(), events:[{ status:'placed', at:Date.now(), ...(operator ? {by:operator.username} : {}) }] })
     return { id:orderRef.id, access:orderAccess(orderRef.id, fingerprint) }
   })
@@ -223,6 +225,7 @@ async function advance(db, body, staff) {
       }
     }
     const event = { status:body.to, at, by:staff.username, ...(cancel ? { reason } : {}) }
+    signalOperations(tx,db)
     tx.update(ref, { status:body.to, events:[...order.events, event], ...(consume ? { stockState:'consumed' } : beforePreparation && held ? { stockState:'released' } : {}), ...(payment ? { payment } : {}), ...(reward ? { reward } : {}) })
     return { status:body.to }
   })
@@ -242,6 +245,7 @@ async function adjust(db, body) {
     if (!item.exists) fail('Ingredient not found.', 404)
     const quantity = item.data().quantity + body.delta
     if (quantity < (item.get('reserved') ?? 0)) fail('This adjustment would consume reserved stock.', 409)
+    signalOperations(tx,db)
     tx.update(ref, { quantity })
     tx.create(movement, { sku:ref.id, delta:body.delta, quantity, reason:body.reason, at:Date.now() })
     return { quantity }
@@ -270,6 +274,7 @@ async function reconcileStock(db, body, staff) {
     const quantity = kind === 'waste' ? before - count : count
     if (quantity < (item.get('reserved') ?? 0)) fail('This adjustment would use reserved stock.',409)
     const at = Date.now()
+    signalOperations(tx,db)
     tx.update(stock,{ quantity })
     tx.create(movement,{ sku:id,kind,quantity,before,delta:quantity - before,reason,at,by:staff.username,fingerprint })
     tx.create(db.collection('auditLogs').doc(),{action:kind,item:id,by:staff.username,at})
@@ -321,6 +326,7 @@ async function saveCatalog(db, body, staff) {
       fields = { name, category:category.trim(), price, description, image, available, recipe,...options,
         ...(prepMinutes !== undefined ? { prepMinutes } : {}), ...(dietary !== undefined ? { dietary } : {}), ...(typeof popular === 'boolean' ? { popular } : {}) }
     }
+    signalOperations(tx,db)
     if (current.exists) tx.update(ref,fields)
     else tx.create(ref,fields)
     tx.create(db.collection('auditLogs').doc(), { action:'saveCatalog', item:ref.path, by:staff.username, at:Date.now() })
@@ -342,6 +348,7 @@ async function requestService(db, req, body) {
     if (requests[body.kind]?.open) return { requested:true }
     if (Date.now() - (requests[body.kind]?.at ?? 0) < 60000) fail('Please give our staff a moment.',429)
     requests[body.kind] = { open:true, at:Date.now() }
+    signalOperations(tx,db)
     tx.update(ref,{ requests })
     return { requested:true }
   })
@@ -353,6 +360,7 @@ async function acknowledgeService(db, body, staff) {
   await db.runTransaction(async tx => {
     const order = (await tx.get(ref)).data()
     if (!order?.requests?.[body.kind]?.open) return
+    signalOperations(tx,db)
     tx.update(ref,{ ['requests.' + body.kind + '.open']:false })
     tx.create(db.collection('auditLogs').doc(), { action:'acknowledgeService', orderId:ref.id, kind:body.kind, by:staff.username, at:Date.now() })
   })
@@ -366,6 +374,7 @@ async function updateEstimate(db, body, staff) {
     const order = (await tx.get(ref)).data()
     if (!order || !['placed','accepted','preparing'].includes(order.status)) fail('This order no longer needs a preparation estimate.',409)
     const at = Date.now()
+    signalOperations(tx,db)
     tx.update(ref,{ readyEstimate:at + body.minutes * 60000 })
     tx.create(db.collection('auditLogs').doc(),{ action:'updateEstimate', orderId:ref.id, by:staff.username, minutes:body.minutes, at })
   })
@@ -381,6 +390,7 @@ async function markItemReady(db, body, staff) {
     if (!order.items.some(line => line.id === body.item)) fail('Item not found.',404)
     if (order.itemProgress?.[body.item]) return { ready:true }
     const at = Date.now()
+    signalOperations(tx,db)
     tx.update(ref,{ itemProgress:{ ...order.itemProgress, [body.item]:{ at, by:staff.username } } })
     return { ready:true }
   })
@@ -470,6 +480,7 @@ async function changeTable(db, body, staff, req) {
     const fields = token ? { name:'Table ' + body.id, tokenHash:hash(token), active:true, sessionId:null, sessionUntil:0 }
       : action === 'open' ? { sessionId:randomUUID(), sessionUntil:Date.now() + minutes * 60000 }
       : { sessionId:null, sessionUntil:0, ...(action === 'deactivate' ? { active:false } : {}) }
+    signalOperations(tx,db)
     tx.set(ref, fields, { merge:true })
     tx.create(db.collection('auditLogs').doc(), { action, table:body.id, by:staff.username, at:Date.now() })
     return { id:body.id }
@@ -588,12 +599,17 @@ export default async function handler(req, res) {
         const permissions = { admin:operationalRoles, kitchen:[...operationalRoles,'kitchen'], cashier:[...operationalRoles,'cashier'], waiter:[...operationalRoles,'waiter'] }
         if (!Object.hasOwn(permissions,portal)) fail('Unknown portal.', 404)
         const staff = await staffFor(db, req, permissions[portal])
+        const revision = (await db.doc('operations/live').get()).get('revision') ?? ''
+        if (query.has('since') && query.get('since') === revision) {
+          result = { unchanged:true, revision }
+          break
+        }
         const manage = portal === 'admin'
         const scope = query.get('scope')
         const full = scope !== 'orders' && scope !== 'tables'
         const readOrders = scope !== 'tables'
         const readTables = (full || scope === 'tables') && (manage || portal === 'waiter')
-        const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
+        const statuses = { kitchen:['placed','accepted','preparing','ready'], cashier:['served'], admin:['placed','accepted','preparing','ready','served'], waiter:['placed','accepted','preparing','ready','served'] }[portal]
         const orderList = db.collection('orders')
         const [orders, inventory, movements, tables, catalog, recentPaid, floorOrders] = await Promise.all([
           readOrders ? (statuses ? orderList.where('status','in',statuses).get() : orderList.orderBy('createdAt','desc').limit(100).get()) : null,
@@ -601,13 +617,19 @@ export default async function handler(req, res) {
           manage && full ? db.collection('stockMovements').orderBy('at','desc').limit(50).get() : null,
           readTables ? db.collection('tables').get() : null,
           manage && full ? db.collection('menu').get() : null,
-          readOrders && portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() : null,
-          readTables && !(portal === 'waiter' && readOrders) ? orderList.where('status','in',['placed','accepted','preparing','ready','served']).get() : null
+          readOrders && portal === 'cashier' ? orderList.orderBy('payment.recordedAt','desc').limit(20).get() :
+            readOrders && manage ? orderList.orderBy('createdAt','desc').limit(100).get() : null,
+          readTables && !readOrders ? orderList.where('status','in',['placed','accepted','preparing','ready','served']).get() : null
         ])
         const queue = { kitchen:['placed','accepted','preparing','ready'], cashier:['served','paid'], waiter:['ready','served'] }[portal]
-        const floor = floorOrders ?? (portal === 'waiter' ? orders : null)
+        const floor = floorOrders ?? orders
         const floorTickets = floor ? rows(floor) : []
-        result = { staff, orders:[...(orders ? rows(orders) : []), ...(recentPaid ? rows(recentPaid).filter(order => order.status === 'paid') : [])].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
+        const tickets = new Map()
+        for (const order of recentPaid ? rows(recentPaid) : []) {
+          if (manage || order.status === 'paid') tickets.set(order.id,order)
+        }
+        for (const order of orders ? rows(orders) : []) tickets.set(order.id,order)
+        result = { staff, revision, orders:[...tickets.values()].filter(order => !queue || queue.includes(order.status) || portal === 'waiter' && Object.values(order.requests ?? {}).some(request => request.open)).sort((a,b) => b.createdAt - a.createdAt).map(summary).map(order => {
           if (portal === 'kitchen' || portal === 'waiter') {
             delete order.name
             delete order.payment
