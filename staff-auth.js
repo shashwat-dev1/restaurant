@@ -11,6 +11,10 @@ export const passwordRecord = async password => {
   const hash = (await derive(password, salt, 64)).toString('hex')
   return { salt, hash }
 }
+export const demoAccounts = () => process.env.PUBLIC_STAFF_DEMO === 'true'
+  ? Object.entries({admin:'owner',manager:'manager',kitchen:'kitchen',cashier:'cashier',waiter:'waiter'})
+      .map(([username,role]) => ({username,role,password:username + '-demo'}))
+  : []
 const lifetime = 8 * 60 * 60 * 1000
 const cookie = (value, age) => 'terrace_staff=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + age +
   (process.env.VERCEL || process.env.NODE_ENV === 'production' ? '; Secure' : '')
@@ -23,8 +27,9 @@ export async function staffFor(db, req, allowed = roles) {
   if (!session || session.expiresAt.toMillis() <= Date.now()) fail('Sign in to continue.', 401)
   const user = (await db.doc('staffUsers/' + session.username).get()).data()
   if (!user?.active || user.hash !== session.passwordHash) fail('Sign in to continue.', 401)
+  if (session.demo && !demoAccounts().some(account => account.username === session.username && account.role === user.role)) fail('Sign in to continue.', 401)
   if (!allowed.includes(user.role)) fail('You do not have access to this portal.', 403)
-  return { username:session.username, role:user.role }
+  return { username:session.username, role:user.role, ...(session.demo ? {demo:true} : {}) }
 }
 export async function login(db, req, res, body) {
   const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : ''
@@ -41,11 +46,12 @@ export async function login(db, req, res, body) {
   const user = (await db.doc('staffUsers/' + username).get()).data()
   const guess = await derive(password, user?.salt ?? 'invalid-user-salt', 64)
   const expected = Buffer.from(user?.hash ?? '00'.repeat(64), 'hex')
-  if (!timingSafeEqual(guess, expected) || !user?.active || !roles.includes(user.role)) fail('Invalid username or password.', 401)
+  const demo = demoAccounts().some(account => account.username === username && account.role === user?.role && account.password === password)
+  if ((!timingSafeEqual(guess, expected) && !demo) || !user?.active || !roles.includes(user.role)) fail('Invalid username or password.', 401)
   const token = randomBytes(32).toString('hex')
-  await db.doc('staffSessions/' + digest(token)).create({ username, passwordHash:user.hash, expiresAt:new Date(Date.now() + lifetime) })
+  await db.doc('staffSessions/' + digest(token)).create({ username, passwordHash:user.hash, ...(demo ? {demo:true} : {}), expiresAt:new Date(Date.now() + lifetime) })
   res.setHeader('Set-Cookie', cookie(token, lifetime / 1000))
-  return { username, role:user.role }
+  return { username, role:user.role, ...(demo ? {demo:true} : {}) }
 }
 export async function logout(db, req, res) {
   await sessionRef(db, req)?.delete()

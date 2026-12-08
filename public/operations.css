@@ -174,3 +174,23 @@
 .table-qr img {width:min(100%,248px);height:auto;border:1px solid var(--desk-border);border-radius:8px}
 .table-qr p:empty {display:none}
 .table-qr a {color:var(--green);font-weight:700;padding:8px 0}
+#demoLogins {padding:16px;border:1px solid var(--desk-border);background:var(--desk-surface);border-radius:12px}
+#demoChoices > div {display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--desk-border)}
+#demoChoices code {display:block;overflow-wrap:anywhere;font-size:.78rem}
+#demoChoices button {flex-shrink:0;padding-inline:8px;font-size:.8rem}
+.table-qr {justify-items:center}
+.tent-card {width:min(100%,325px);aspect-ratio:105/148;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;border:2px solid #b8860b;border-radius:24px;background:#161410;color:#fff5e3;text-align:center}
+.tent-mark,.tent-number {background:#962305;color:#fff5e3;border:1px solid #b8860b;border-radius:50px;padding:6px 14px}
+.tent-mark {font:italic bold 25px Georgia;padding:6px 12px}
+.tent-name {font:700 clamp(18px,4vw,26px) Georgia;letter-spacing:.07em;text-transform:uppercase}
+.tent-card small {text-transform:uppercase;color:#f1bd52;letter-spacing:.08em}
+.tent-card .tent-number {background:#dba522;color:#161410;font-weight:800;text-transform:uppercase}
+.table-qr .tent-card img,.tent-card img {width:60%;height:auto;border:1px solid #b8860b;border-radius:14px;background:white}
+.tent-card p {margin:0;font:italic 18px Georgia}
+.tent-actions {display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px}
+#printed-tent {display:none}
+@media print {
+  body:has(#printed-tent)>:not(#printed-tent) {display:none!important}
+  body:has(#printed-tent) {background:white}
+  #printed-tent {display:flex;width:105mm;height:148mm;margin:auto;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}

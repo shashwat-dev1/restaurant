@@ -296,7 +296,26 @@ function tableQrPreview(table) {
       const image = el('img','')
       image.src = png
       image.alt = 'Ordering QR for ' + table.name
-      section.replaceChildren(image,qrDownload(table.id,png))
+      const card = el('div','')
+      card.className = 'tent-card'
+      const mark = el('span','T')
+      mark.className = 'tent-mark'
+      mark.setAttribute('aria-hidden','true')
+      const name = el('strong','The Tasty Terrace')
+      name.className = 'tent-name'
+      const number = el('span',table.name)
+      number.className = 'tent-number'
+      card.append(mark,name,el('small','Wood-fired & tandoor'),image,number,el('p','Scan to browse and order'))
+      const controls = el('div','')
+      controls.className = 'tent-actions'
+      controls.append(button('Print / Save PDF',() => {
+        const printed = card.cloneNode(true)
+        printed.id = 'printed-tent'
+        document.body.append(printed)
+        window.addEventListener('afterprint',() => printed.remove(),{once:true})
+        window.print()
+      }),qrDownload(table.id,png))
+      section.replaceChildren(card,controls)
     } catch (error) {
       message.textContent = error.message
       show.disabled = false
@@ -413,7 +432,7 @@ get('staffForm').onsubmit = async event => {
   message.textContent = ''
   try {
     const user = await api('login',{username,password})
-    if (get('saveStaffLogin').checked && window.PasswordCredential && navigator.credentials?.store) {
+    if (!user.demo && get('saveStaffLogin').checked && window.PasswordCredential && navigator.credentials?.store) {
       try { void navigator.credentials.store(new PasswordCredential({id:user.username,password})).catch(() => {}) } catch {}
     }
     const requested = sessionStorage.getItem('staffDestination')
@@ -427,6 +446,26 @@ get('staffForm').onsubmit = async event => {
     submit.textContent = 'Sign in'
   }
 }
+if (atLogin) api('demoAccounts').then(accounts => {
+  if (!accounts.length) return
+  const requested = sessionStorage.getItem('staffDestination')?.slice(1) || 'admin'
+  const ordered = [...accounts].sort((a,b) => Number(b.username === requested) - Number(a.username === requested))
+  get('demoChoices').replaceChildren(...ordered.map(account => {
+    const name = account.username[0].toUpperCase() + account.username.slice(1)
+    const entry = el('div','')
+    const details = el('div','')
+    details.append(el('strong',name),el('code',account.username + ' / ' + account.password))
+    const fill = button('Quick fill ' + name,() => {
+      get('username').value = account.username
+      get('key').value = account.password
+      get('staffMessage').textContent = name + ' demo filled. Select Sign in.'
+      get('staffForm').querySelector('[type=submit]').focus()
+    })
+    entry.append(details,fill)
+    return entry
+  }))
+  get('demoLogins').hidden = false
+}).catch(() => {})
 get('quickFillStaff').onclick = async () => {
   const username = get('username')
   const message = get('staffMessage')

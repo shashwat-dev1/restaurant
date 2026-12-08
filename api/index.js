@@ -3,7 +3,7 @@ import { initializeApp, cert, getApps } from 'firebase-admin/app'
 import { getFirestore } from 'firebase-admin/firestore'
 import QRCode from 'qrcode'
 import { validPhone, validKey, nextStatus, fail, makeOrder } from '../domain.js'
-import { login, logout, staffFor } from '../staff-auth.js'
+import { demoAccounts, login, logout, staffFor } from '../staff-auth.js'
 import { overview, customerDirectory, customerProfile, inventoryReport } from '../reporting.js'
 import { purchasing, saveSupplier, receiveStock } from '../purchasing.js'
 import { recentAudit, restaurantDetails, saveRestaurant, saveStaff, staffDirectory } from '../administration.js'
@@ -507,7 +507,7 @@ export default async function handler(req, res) {
   try {
     const query = new URL(req.url, 'http://localhost').searchParams
     const action = query.get('action')
-    const method = ['menu','track','staff','table','staffTableQr','staffTableCode','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
+    const method = ['menu','track','staff','table','staffTableQr','staffTableCode','session','salesReport','inventoryReport','overview','customers','customer','purchasing','posTables','loyaltySettings','restaurant','demoAccounts','staffDirectory','audit'].includes(action) ? 'GET' : 'POST'
     if (req.method !== method) fail('Method not allowed.', 405)
     if (method === 'POST' && req.headers['sec-fetch-site'] === 'cross-site') fail('Cross-site request denied.', 403)
     if (method === 'POST' && !req.headers['content-type']?.startsWith('application/json')) fail('JSON is required.', 415)
@@ -533,13 +533,19 @@ export default async function handler(req, res) {
         }
         break
       }
+      case 'demoAccounts': result = demoAccounts(); break
       case 'login': result = await login(db, req, res, body); break
       case 'logout': result = await logout(db, req, res); break
       case 'session': result = await staffFor(db, req); break
       case 'restaurant': result = await restaurantDetails(db); break
       case 'saveRestaurant': result = await saveRestaurant(db,body,await staffFor(db,req,['owner'])); break
       case 'staffDirectory': await staffFor(db,req,['owner']); result = await staffDirectory(db); break
-      case 'saveStaff': result = await saveStaff(db,body,await staffFor(db,req,['owner'])); break
+      case 'saveStaff': {
+        const actor = await staffFor(db,req,['owner'])
+        if (actor.demo) fail('Staff accounts are managed by the restaurant owner.',403)
+        result = await saveStaff(db,body,actor)
+        break
+      }
       case 'audit': await staffFor(db,req,['owner']); result = await recentAudit(db); break
       case 'table': {
         const id = query.get('table')

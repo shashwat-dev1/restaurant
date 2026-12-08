@@ -42,8 +42,9 @@ document.addEventListener('staff-data',event => {
     showObservedStock()
   }
   if (portal === 'admin' && event.detail.staff.role === 'owner' && !availablePanels.includes('loyalty')) {
-    availablePanels.push('loyalty','people','settings')
-    for (const panel of ['loyalty','people','settings']) get('workspaceNav').querySelector('[data-panel=' + panel + ']').hidden = false
+    const ownerPanels = event.detail.staff.demo ? ['loyalty','settings'] : ['loyalty','people','settings']
+    availablePanels.push(...ownerPanels)
+    for (const panel of ownerPanels) get('workspaceNav').querySelector('[data-panel=' + panel + ']').hidden = false
   }
   get('staffIdentity').textContent = event.detail.staff.username + ' · ' + event.detail.staff.role
   get('shiftDate').textContent = new Intl.DateTimeFormat('en-IN',{ dateStyle:'full',timeZone:'Asia/Kolkata' }).format(new Date())
